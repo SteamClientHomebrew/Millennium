@@ -298,8 +298,15 @@ export const createModuleMapping = (filter: FilterFn) => {
 
 export const CommonUIModule = findModule((m: Module) => {
 	if (typeof m !== 'object') return false;
+	if (Object.keys(m).length <= 60) return false;
+
+	let hasContext = false;
+	let hasDialogButton = false;
 	for (let prop in m) {
-		if (m[prop]?.contextType?._currentValue && Object.keys(m).length > 60) return true;
+		const value = m[prop];
+		if (value?.contextType?._currentValue) hasContext = true;
+		else if (!hasDialogButton && sourceOf(value?.render).includes('"DialogButton","_DialogLayout"')) hasDialogButton = true;
+		if (hasContext && hasDialogButton) return true;
 	}
 	return false;
 });
