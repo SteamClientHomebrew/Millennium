@@ -62,6 +62,21 @@ const INTERNALS: &[InternalDef] = &[
         pattern: r"^function [\w$]+\([\w$]+\)\{let [\w$]+=[\w$]+\(\),[\w$]+=[\w$]+\(\);return\(0,[\w$]+\.jsx\)\([\w$]+,\{navigator:[\w$]+,instance:[\w$]+,\.\.\.[\w$]+\}\)\}$",
     },
     InternalDef {
+        name: "CollectionSortDropdown",
+        needle: "onSortChangeCallback(",
+        pattern: r"^class extends [\w$.]+\{.*OnChange\([\w$]+\)\{this\.props\.onSortChangeCallback\(",
+    },
+    InternalDef {
+        name: "LibraryItemCapsule",
+        needle: "BHasVerticalCapsule(){",
+        pattern: r"^class extends [\w$.]+\{.*BHasVerticalCapsule\(\)\{return this\.props\.app&&this\.props\.app\.appid==this\.state\.nCurrentVerticalCapsuleAppId",
+    },
+    InternalDef {
+        name: "LibraryItemSortMetric",
+        needle: "sortByType:",
+        pattern: r"^[\w$]+\(function\([\w$]+\)\{let\{app:[\w$]+,sortByType:[\w$]+,context:[\w$]+,id:[\w$]+,onClick:[\w$]+\}=[\w$]+;",
+    },
+    InternalDef {
         name: "PanelSection",
         needle: ".spinner&&(0,",
         pattern: r"^function [\w$]+\([\w$]+\)\{let\{title:[\w$]+,children:[\w$]+\}=[\w$]+;return\(0,[\w$]+\.jsxs\)\(`div`,\{className:[\w$]+,children:\[[\w$]+&&\(0,[\w$]+\.jsxs\)\(`div`,\{className:`[\w$-]+`,children:\[\(0,[\w$]+\.jsx\)\(`div`,\{className:`[\w$-]+`,children:[\w$]+\}\),[\w$]+\.spinner&&",
@@ -166,7 +181,7 @@ fn analyse(text: &str) -> Result<Analysis, String> {
                 for declarator in &declaration.declarations {
                     let (Some(name), Some(init)) = (declarator.id.get_identifier_name(), declarator.init.as_ref()) else { continue };
                     match init {
-                        Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) | Expression::ClassExpression(_) => {
+                        Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) | Expression::ClassExpression(_) | Expression::CallExpression(_) => {
                             let span = init.span();
                             consider(name.as_str(), &text[span.start as usize..span.end as usize]);
                         }
@@ -319,6 +334,25 @@ mod tests {
         assert!(out.contains("__millennium_library_context_menu_marker as __millennium_compat_LibraryContextMenu"));
         assert!(out.contains("().LibraryContextMenu"));
         assert!(crate::syntax::check(&out).is_empty());
+    }
+
+    #[test]
+    fn exports_the_sort_dropdown_and_library_item_internals() {
+        let source = "var yV=1,bV=class extends q.Component{OnChange(e){this.props.onSortChangeCallback(e.data)}render(){}};var d7=class extends q.Component{state={nCurrentVerticalCapsuleAppId:void 0};BHasVerticalCapsule(){return this.props.app&&this.props.app.appid==this.state.nCurrentVerticalCapsuleAppId}};var ama=V(function(e){let{app:t,sortByType:n,context:r,id:i,onClick:a}=e;return null});";
+        let (out, count) = patched(source);
+        assert_eq!(count, 3);
+        assert!(out.contains("bV as __millennium_internal_CollectionSortDropdown"));
+        assert!(out.contains("d7 as __millennium_internal_LibraryItemCapsule"));
+        assert!(out.contains("ama as __millennium_internal_LibraryItemSortMetric"));
+        assert!(crate::syntax::check(&out).is_empty());
+    }
+
+    #[test]
+    fn ignores_unrelated_call_expressions_and_classes() {
+        let source = "var a=V(function(e){let{app:t,other:n}=e;return t});var b=class extends q.Component{OnChange(e){this.props.onChange(e)}};";
+        let (out, count) = patched(source);
+        assert_eq!(count, 0);
+        assert_eq!(out, source);
     }
 
     #[test]
