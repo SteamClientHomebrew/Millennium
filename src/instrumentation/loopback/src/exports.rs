@@ -25,72 +25,19 @@ struct InternalDef {
 
 const INTERNALS: &[InternalDef] = &[
     InternalDef {
-        name: "ProgressBar",
-        needle: "{let{nProgress:",
-        pattern: r"^function [\w$]+\([\w$]+\)\{let\{nProgress:[\w$]+,nTransitionSec:[\w$]+=1,margin:",
-    },
-    InternalDef {
-        name: "ProgressBarItem",
-        needle: "nTransitionSec:",
-        pattern: r"\{indeterminate:[\w$]+,nTransitionSec:[\w$]+,nProgress:[\w$]+,childrenContainerWidth:",
-    },
-    InternalDef {
-        name: "Marquee",
-        needle: "e.play??!0",
-        pattern: r"e\.play\?\?!0.*e\.direction\?\?`left`",
-    },
-    InternalDef {
-        name: "SteamSpinner",
-        needle: "strMovieUrl",
-        pattern: r"background:[\w$]+\}=e;.*strMovieUrl",
-    },
-    InternalDef {
-        name: "SidebarNavigation",
-        needle: "fnSetNavigateToPage",
-        pattern: r"\{pages:[\w$]+,fnSetNavigateToPage:[\w$]+,disableRouteReporting:",
-    },
-    InternalDef {
-        name: "Route",
-        needle: "routePath:",
-        pattern: r"routePath:[\w$]+\.match\?\.path",
-    },
-    InternalDef {
-        name: "BBCodeParser",
-        needle: "static ElementAccumulator()",
-        pattern: r"^class [\w$]+ extends [\w$]+\.Component\{parser;constructor\([\w$]+\)\{super\([\w$]+\),this\.parser=new [\w$]+\([\w$]+\.BBCodeDictionary,[\w$]+\.ElementAccumulator,",
-    },
-    InternalDef {
         name: LIBRARY_CONTEXT_MENU,
         needle: "{navigator:",
         pattern: r"^function [\w$]+\([\w$]+\)\{let [\w$]+=[\w$]+\(\),[\w$]+=[\w$]+\(\);return\(0,[\w$]+\.jsx\)\([\w$]+,\{navigator:[\w$]+,instance:[\w$]+,\.\.\.[\w$]+\}\)\}$",
-    },
-    InternalDef {
-        name: "CollectionSortDropdown",
-        needle: "onSortChangeCallback(",
-        pattern: r"^class extends [\w$.]+\{.*OnChange\([\w$]+\)\{this\.props\.onSortChangeCallback\(",
-    },
-    InternalDef {
-        name: "LibraryItemCapsule",
-        needle: "BHasVerticalCapsule(){",
-        pattern: r"^class extends [\w$.]+\{.*BHasVerticalCapsule\(\)\{return this\.props\.app&&this\.props\.app\.appid==this\.state\.nCurrentVerticalCapsuleAppId",
     },
     InternalDef {
         name: "LibraryItemSortMetric",
         needle: "sortByType:",
         pattern: r"^[\w$]+\(function\([\w$]+\)\{let\{app:[\w$]+,sortByType:[\w$]+,context:[\w$]+,id:[\w$]+,onClick:[\w$]+\}=[\w$]+;",
     },
-    InternalDef {
-        name: "PanelSection",
-        needle: ".spinner&&(0,",
-        pattern: r"^function [\w$]+\([\w$]+\)\{let\{title:[\w$]+,children:[\w$]+\}=[\w$]+;return\(0,[\w$]+\.jsxs\)\(`div`,\{className:[\w$]+,children:\[[\w$]+&&\(0,[\w$]+\.jsxs\)\(`div`,\{className:`[\w$-]+`,children:\[\(0,[\w$]+\.jsx\)\(`div`,\{className:`[\w$-]+`,children:[\w$]+\}\),[\w$]+\.spinner&&",
-    },
 ];
 
 const LIBRARY_CONTEXT_MENU: &str = "LibraryContextMenu";
 const LIBRARY_CONTEXT_MENU_MARKER: &str = "function __millennium_library_context_menu_marker(){return\"().LibraryContextMenu\"}";
-
-const PANEL_SECTION: &str = "PanelSection";
-const PANEL_SECTION_ROW: &str = "PanelSectionRow";
 
 fn internal_patterns() -> &'static Vec<Regex> {
     static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
@@ -151,6 +98,11 @@ fn is_component_like(expression: &Expression) -> bool {
     }
 }
 
+fn is_class_factory_call(expression: &Expression, constants: &HashMap<&str, &str>) -> bool {
+    let Expression::CallExpression(call) = expression else { return false };
+    matches!(call.arguments.as_slice(), [argument] if matches!(argument.as_expression(), Some(Expression::Identifier(reference)) if constants.contains_key(reference.name.as_str())))
+}
+
 fn has_candidate(text: &str) -> bool {
     if INTERNALS.iter().any(|def| text.contains(def.needle)) {
         return true;
@@ -166,7 +118,6 @@ struct Found {
 struct Analysis {
     found: Vec<Found>,
     class_maps: Vec<String>,
-    extra: Vec<(String, String)>,
     wrappers: Vec<wrappers::Wrapper>,
     react: Option<String>,
     all: Vec<String>,
@@ -255,23 +206,6 @@ fn analyse(text: &str) -> Result<Analysis, String> {
             count => log::warn!("internal '{}' matched {} bindings, not exporting", INTERNALS[index].name, count),
         }
     }
-    let mut extra: Vec<(String, String)> = Vec::new();
-    if let Some(section) = found.iter().find(|f| INTERNALS[f.internal].name == PANEL_SECTION) {
-        let position = parsed.program.body.iter().position(|statement| match statement {
-            Statement::FunctionDeclaration(function) => function.id.as_ref().is_some_and(|id| id.name.as_str() == section.binding),
-            _ => false,
-        });
-        if let Some(Statement::VariableDeclaration(declaration)) = position.and_then(|index| parsed.program.body.get(index + 1)) {
-            if let Some(declarator) = declaration.declarations.first() {
-                if let (Some(name), Some(Expression::CallExpression(call))) = (declarator.id.get_identifier_name(), declarator.init.as_ref()) {
-                    let is_class_factory = matches!(call.arguments.as_slice(), [argument] if matches!(argument.as_expression(), Some(Expression::Identifier(reference)) if constants.contains_key(reference.name.as_str())));
-                    if is_class_factory {
-                        extra.push((PANEL_SECTION_ROW.to_string(), name.to_string()));
-                    }
-                }
-            }
-        }
-    }
     let mut exported_locals: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut is_module = false;
     for statement in &parsed.program.body {
@@ -302,9 +236,6 @@ fn analyse(text: &str) -> Result<Analysis, String> {
     for item in &found {
         exported_locals.insert(item.binding.clone());
     }
-    for (_, binding) in &extra {
-        exported_locals.insert(binding.clone());
-    }
     for binding in &class_maps {
         exported_locals.insert(binding.clone());
     }
@@ -332,7 +263,7 @@ fn analyse(text: &str) -> Result<Analysis, String> {
                 Statement::VariableDeclaration(declaration) => {
                     for declarator in &declaration.declarations {
                         let (Some(name), Some(init)) = (declarator.id.get_identifier_name(), declarator.init.as_ref()) else { continue };
-                        if is_component_like(init) {
+                        if is_component_like(init) || is_class_factory_call(init, &constants) {
                             push(name.as_str());
                         }
                     }
@@ -347,7 +278,7 @@ fn analyse(text: &str) -> Result<Analysis, String> {
     } else {
         (Vec::new(), None)
     };
-    Ok(Analysis { found, class_maps, extra, wrappers, react, all })
+    Ok(Analysis { found, class_maps, wrappers, react, all })
 }
 
 pub fn patch(name: &str, content: &[u8]) -> (Vec<u8>, usize) {
@@ -357,7 +288,7 @@ pub fn patch(name: &str, content: &[u8]) -> (Vec<u8>, usize) {
     if !has_candidate(text) && !has_esm_exports(text) {
         return (content.to_vec(), 0);
     }
-    let Analysis { found, class_maps, extra, wrappers: wrap_targets, react, all } = match analyse(text) {
+    let Analysis { found, class_maps, wrappers: wrap_targets, react, all } = match analyse(text) {
         Ok(analysis) => analysis,
         Err(reason) => {
             log::warn!("{}: not exporting internals or wrapping components, the file does not parse ({})", name, reason);
@@ -378,7 +309,6 @@ pub fn patch(name: &str, content: &[u8]) -> (Vec<u8>, usize) {
     }
 
     let mut specifiers: Vec<String> = found.iter().map(|f| format!("{} as {}{}", f.binding, INTERNAL_PREFIX, INTERNALS[f.internal].name)).collect();
-    specifiers.extend(extra.iter().map(|(name, binding)| format!("{} as {}{}", binding, INTERNAL_PREFIX, name)));
     specifiers.extend(class_maps.iter().enumerate().map(|(index, binding)| format!("{} as {}{}", binding, CLASS_MAP_PREFIX, index)));
 
     specifiers.extend(all.iter().map(|binding| format!("{} as {}{}", binding, EXPORT_ALL_PREFIX, binding)));
@@ -390,8 +320,8 @@ pub fn patch(name: &str, content: &[u8]) -> (Vec<u8>, usize) {
     log::info!(
         "{}: exporting {} internal(s) [{}] and {} class map(s)",
         name,
-        found.len() + extra.len(),
-        found.iter().map(|f| INTERNALS[f.internal].name).chain(extra.iter().map(|(n, _)| n.as_str())).collect::<Vec<_>>().join(", "),
+        found.len(),
+        found.iter().map(|f| INTERNALS[f.internal].name).collect::<Vec<_>>().join(", "),
         class_maps.len()
     );
     if !all.is_empty() {
@@ -425,11 +355,11 @@ mod tests {
     }
 
     #[test]
-    fn exports_a_matching_function_declaration() {
-        let source = "function bL(e){let{nProgress:t,nTransitionSec:n=1,margin:r=`none`}=e;return t}export{bL as unrelated};";
+    fn exports_a_matching_call_expression_as_an_internal() {
+        let source = "var a=1,ama=V(function(e){let{app:t,sortByType:n,context:r,id:i,onClick:o}=e;return null});export{a as unrelated};";
         let (out, count) = patched(source);
         assert_eq!(count, 1);
-        assert!(out.ends_with("export{bL as __millennium_internal_ProgressBar};\n"));
+        assert!(out.ends_with("export{ama as __millennium_internal_LibraryItemSortMetric};\n"));
         assert!(crate::syntax::check(&out).is_empty());
     }
 
@@ -445,13 +375,14 @@ mod tests {
     }
 
     #[test]
-    fn exports_the_sort_dropdown_and_library_item_internals() {
-        let source = "var yV=1,bV=class extends q.Component{OnChange(e){this.props.onSortChangeCallback(e.data)}render(){}};var d7=class extends q.Component{state={nCurrentVerticalCapsuleAppId:void 0};BHasVerticalCapsule(){return this.props.app&&this.props.app.appid==this.state.nCurrentVerticalCapsuleAppId}};var ama=V(function(e){let{app:t,sortByType:n,context:r,id:i,onClick:a}=e;return null});";
+    fn exports_components_and_internals_together() {
+        let source = "var yV=1,bV=class extends q.Component{OnChange(e){this.props.onSortChangeCallback(e.data)}render(){}};var d7=class extends q.Component{};var ama=V(function(e){let{app:t,sortByType:n,context:r,id:i,onClick:a}=e;return null});export{yV as one};";
         let (out, count) = patched(source);
         assert_eq!(count, 3);
-        assert!(out.contains("bV as __millennium_internal_CollectionSortDropdown"));
-        assert!(out.contains("d7 as __millennium_internal_LibraryItemCapsule"));
+        assert!(out.contains("bV as __millennium_x_bV"));
+        assert!(out.contains("d7 as __millennium_x_d7"));
         assert!(out.contains("ama as __millennium_internal_LibraryItemSortMetric"));
+        assert!(!out.contains("ama as __millennium_x_ama"));
         assert!(crate::syntax::check(&out).is_empty());
     }
 
@@ -502,10 +433,10 @@ mod tests {
 
     #[test]
     fn exports_an_arrow_function_from_a_variable_list() {
-        let source = "var a=1,FB=e=>{let{className:t,children:n,size:r=`medium`,background:i}=e;let{strMovieUrl:o}=P();return t};";
+        let source = "var a=1,FB=e=>{let{className:t,children:n}=e;return t};export{a as one};";
         let (out, count) = patched(source);
         assert_eq!(count, 1);
-        assert!(out.contains("export{FB as __millennium_internal_SteamSpinner};"));
+        assert!(out.contains("FB as __millennium_x_FB"));
         assert!(crate::syntax::check(&out).is_empty());
     }
 
@@ -535,44 +466,42 @@ mod tests {
     }
 
     #[test]
-    fn exports_panel_section_and_the_row_factory_that_follows_it() {
-        let source = "var a=`aaaaaaaaaaa-`,b=`_bbbbbbbbbbb-`,c=`ccccccccccc-`;function pC(e){let{title:t,children:n}=e;return(0,Y.jsxs)(`div`,{className:a,children:[t&&(0,Y.jsxs)(`div`,{className:`_9wgVBRkm6zw-`,children:[(0,Y.jsx)(`div`,{className:`yBEtdT3lf6U-`,children:t}),e.spinner&&(0,Y.jsx)(_a,{})]}),n]})}var mC=oue(c);";
-        let (out, count) = patched(source);
-        assert_eq!(count, 2);
-        assert!(out.contains("pC as __millennium_internal_PanelSection"));
-        assert!(out.contains("mC as __millennium_internal_PanelSectionRow"));
-        assert!(crate::syntax::check(&out).is_empty());
-    }
-
-    #[test]
-    fn exports_the_row_when_it_is_the_first_declarator_of_a_longer_var_list() {
-        let source = "var a=`aaaaaaaaaaa-`,c=`_ccccccccccc-`;function pC(e){let{title:t,children:n}=e;return(0,Y.jsxs)(`div`,{className:a,children:[t&&(0,Y.jsxs)(`div`,{className:`_9wgVBRkm6zw-`,children:[(0,Y.jsx)(`div`,{className:`yBEtdT3lf6U-`,children:t}),e.spinner&&(0,Y.jsx)(_a,{})]}),n]})}var mC=oue(c),Xgt=e=>e,Zgt=void 0;";
-        let (out, count) = patched(source);
-        assert_eq!(count, 2);
-        assert!(out.contains("mC as __millennium_internal_PanelSectionRow"));
-        assert!(crate::syntax::check(&out).is_empty());
-    }
-
-    #[test]
-    fn does_not_export_a_row_when_the_next_statement_is_not_a_class_factory_call() {
-        let source = "var a=`aaaaaaaaaaa-`;function pC(e){let{title:t,children:n}=e;return(0,Y.jsxs)(`div`,{className:a,children:[t&&(0,Y.jsxs)(`div`,{className:`_9wgVBRkm6zw-`,children:[(0,Y.jsx)(`div`,{className:`yBEtdT3lf6U-`,children:t}),e.spinner&&(0,Y.jsx)(_a,{})]}),n]})}var mC=other(1,2);";
+    fn exports_a_class_factory_call_made_from_a_hash_constant() {
+        let source = "var c=`ccccccccccc-`;var mC=oue(c);export{c as one};";
         let (out, count) = patched(source);
         assert_eq!(count, 1);
-        assert!(!out.contains("PanelSectionRow"));
+        assert!(out.contains("mC as __millennium_x_mC"));
+        assert!(crate::syntax::check(&out).is_empty());
+    }
+
+    #[test]
+    fn exports_a_class_factory_call_from_a_longer_var_list() {
+        let source = "var c=`_ccccccccccc-`;var mC=oue(c),Xgt=1,Zgt=void 0;export{Xgt as one};";
+        let (out, _) = patched(source);
+        assert!(out.contains("mC as __millennium_x_mC"));
+        assert!(!out.contains("Zgt as __millennium_x_Zgt"));
+    }
+
+    #[test]
+    fn does_not_export_calls_that_are_not_class_factories() {
+        let source = "var a=`aaaaaaaaaaa-`;var mC=other(1,2),nC=other(zzz);export{a as one};";
+        let (out, count) = patched(source);
+        assert_eq!(count, 0);
+        assert_eq!(out, source);
     }
 
     #[test]
     fn exports_a_class_expression_bound_to_a_variable() {
-        let source = "var zXn=class e extends q.Component{parser;constructor(t){super(t),this.parser=new Gu(e.BBCodeDictionary,e.ElementAccumulator,O.LANGUAGE)}static ElementAccumulator(){return new Xu(new Yu)}static BBCodeDictionary=new Map([]);render(){return this.parser.ParseBBCode(this.props.text,{})}},other=1;";
+        let source = "var zXn=class e extends q.Component{parser;render(){return null}},other=1;export{other as one};";
         let (out, count) = patched(source);
         assert_eq!(count, 1);
-        assert!(out.contains("zXn as __millennium_internal_BBCodeParser"));
+        assert!(out.contains("zXn as __millennium_x_zXn"));
         assert!(crate::syntax::check(&out).is_empty());
     }
 
     #[test]
     fn leaves_a_candidate_that_does_not_parse_untouched() {
-        let source = "function bL(e){let{nProgress:t,nTransitionSec:n=1,margin:r=`none`}=e;return t}}}";
+        let source = "function kG(e){let t=yA(),n=HN();return(0,Y.jsx)(AG,{navigator:t,instance:n,...e})}}}";
         let (out, count) = patched(source);
         assert_eq!(count, 0);
         assert_eq!(out, source);

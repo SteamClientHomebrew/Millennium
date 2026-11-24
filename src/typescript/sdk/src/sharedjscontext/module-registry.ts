@@ -1,5 +1,5 @@
 import { Logger } from './logger';
-import { CLASS_MAP_EXPORT_PREFIX, EXPORT_ALL_EXPORT_PREFIX, INTERNAL_EXPORT_PREFIX, registerExportedInternal } from './internals';
+import { CLASS_MAP_EXPORT_PREFIX, COMPAT_EXPORT_PREFIX, EXPORT_ALL_EXPORT_PREFIX, INTERNAL_EXPORT_PREFIX } from './export-prefixes';
 
 declare global {
 	interface Window {
@@ -185,10 +185,14 @@ async function initEsmModuleCache() {
 	}
 }
 
+const hookInternals: Record<string, any> = {};
+
+export const hookInternal = (name: string): any => hookInternals[name];
+
 function collectMillenniumExports() {
 	for (const namespace of modules.values()) {
 		for (const key of Object.keys(namespace)) {
-			if (key.startsWith(INTERNAL_EXPORT_PREFIX)) registerExportedInternal(key.slice(INTERNAL_EXPORT_PREFIX.length), namespace[key]);
+			if (key.startsWith(INTERNAL_EXPORT_PREFIX)) hookInternals[key.slice(INTERNAL_EXPORT_PREFIX.length)] = namespace[key];
 			else if (key.startsWith(CLASS_MAP_EXPORT_PREFIX)) millenniumClassMaps.push(namespace[key]);
 		}
 	}
@@ -230,6 +234,18 @@ function extendedModules(): Module[] {
 		if (naturalView(m) !== m) extended.push(m);
 	}
 	return extended;
+}
+
+export function forEachExport(visit: (value: any, name: string, moduleId: string) => void) {
+	for (const [id, m] of modules) {
+		if (typeof m !== 'object' || m == null) continue;
+		for (const name in m) {
+			if (name.startsWith(INTERNAL_EXPORT_PREFIX) || name.startsWith(CLASS_MAP_EXPORT_PREFIX) || name.startsWith(COMPAT_EXPORT_PREFIX)) continue;
+			try {
+				visit(m[name], name, id);
+			} catch {}
+		}
+	}
 }
 
 export const findModule = (filter: FilterFn) => {
