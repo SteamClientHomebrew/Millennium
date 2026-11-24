@@ -11,6 +11,9 @@ use crate::wrappers;
 const INTERNAL_PREFIX: &str = "__millennium_internal_";
 const CLASS_MAP_PREFIX: &str = "__millennium_classmap_";
 const COMPAT_PREFIX: &str = "__millennium_compat_";
+const EXPORT_ALL_PREFIX: &str = "__millennium_x_";
+const WRAPPER_CALLEES: &[&str] = &["forwardRef", "memo", "lazy", "observer"];
+const ESM_TAIL_BYTES: usize = 256 * 1024;
 const MIN_CLASS_MAP_PROPERTIES: usize = 3;
 const MIN_HASH_CONSTANTS: usize = 20;
 
@@ -119,6 +122,35 @@ fn string_value<'a>(expression: &'a Expression<'a>) -> Option<&'a str> {
     }
 }
 
+fn has_esm_exports(text: &str) -> bool {
+    let mut start = text.len().saturating_sub(ESM_TAIL_BYTES);
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    text[start..].contains("export{")
+}
+
+fn is_component_like(expression: &Expression) -> bool {
+    match expression {
+        Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) | Expression::ClassExpression(_) => true,
+        Expression::CallExpression(call) => {
+            let wrapped_callee = match &call.callee {
+                Expression::Identifier(identifier) => WRAPPER_CALLEES.contains(&identifier.name.as_str()),
+                Expression::StaticMemberExpression(member) => WRAPPER_CALLEES.contains(&member.property.name.as_str()),
+                _ => false,
+            };
+            wrapped_callee
+                || call.arguments.iter().any(|argument| {
+                    matches!(
+                        argument.as_expression(),
+                        Some(Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) | Expression::ClassExpression(_))
+                    )
+                })
+        }
+        _ => false,
+    }
+}
+
 fn has_candidate(text: &str) -> bool {
     if INTERNALS.iter().any(|def| text.contains(def.needle)) {
         return true;
@@ -137,6 +169,7 @@ struct Analysis {
     extra: Vec<(String, String)>,
     wrappers: Vec<wrappers::Wrapper>,
     react: Option<String>,
+    all: Vec<String>,
 }
 
 fn analyse(text: &str) -> Result<Analysis, String> {
@@ -239,22 +272,92 @@ fn analyse(text: &str) -> Result<Analysis, String> {
             }
         }
     }
+    let mut exported_locals: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut is_module = false;
+    for statement in &parsed.program.body {
+        match statement {
+            Statement::ExportNamedDeclaration(declaration) => {
+                is_module = true;
+                for specifier in &declaration.specifiers {
+                    exported_locals.insert(specifier.local.name().to_string());
+                }
+                match &declaration.declaration {
+                    Some(oxc_ast::ast::Declaration::FunctionDeclaration(function)) => {
+                        if let Some(id) = &function.id {
+                            exported_locals.insert(id.name.to_string());
+                        }
+                    }
+                    Some(oxc_ast::ast::Declaration::ClassDeclaration(class)) => {
+                        if let Some(id) = &class.id {
+                            exported_locals.insert(id.name.to_string());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Statement::ExportDefaultDeclaration(_) | Statement::ExportAllDeclaration(_) => is_module = true,
+            _ => {}
+        }
+    }
+    for item in &found {
+        exported_locals.insert(item.binding.clone());
+    }
+    for (_, binding) in &extra {
+        exported_locals.insert(binding.clone());
+    }
+    for binding in &class_maps {
+        exported_locals.insert(binding.clone());
+    }
+
+    let mut all: Vec<String> = Vec::new();
+    if is_module {
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut push = |name: &str| {
+            if !exported_locals.contains(name) && seen.insert(name.to_string()) {
+                all.push(name.to_string());
+            }
+        };
+        for statement in &parsed.program.body {
+            match statement {
+                Statement::FunctionDeclaration(function) => {
+                    if let Some(id) = &function.id {
+                        push(id.name.as_str());
+                    }
+                }
+                Statement::ClassDeclaration(class) => {
+                    if let Some(id) = &class.id {
+                        push(id.name.as_str());
+                    }
+                }
+                Statement::VariableDeclaration(declaration) => {
+                    for declarator in &declaration.declarations {
+                        let (Some(name), Some(init)) = (declarator.id.get_identifier_name(), declarator.init.as_ref()) else { continue };
+                        if is_component_like(init) {
+                            push(name.as_str());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     let (wrappers, react) = if wrappers::has_candidate(text) {
         (wrappers::find(&parsed.program, text), wrappers::react_alias(&parsed.program, text))
     } else {
         (Vec::new(), None)
     };
-    Ok(Analysis { found, class_maps, extra, wrappers, react })
+    Ok(Analysis { found, class_maps, extra, wrappers, react, all })
 }
 
 pub fn patch(name: &str, content: &[u8]) -> (Vec<u8>, usize) {
     let Ok(text) = std::str::from_utf8(content) else {
         return (content.to_vec(), 0);
     };
-    if !has_candidate(text) {
+    if !has_candidate(text) && !has_esm_exports(text) {
         return (content.to_vec(), 0);
     }
-    let Analysis { found, class_maps, extra, wrappers: wrap_targets, react } = match analyse(text) {
+    let Analysis { found, class_maps, extra, wrappers: wrap_targets, react, all } = match analyse(text) {
         Ok(analysis) => analysis,
         Err(reason) => {
             log::warn!("{}: not exporting internals or wrapping components, the file does not parse ({})", name, reason);
@@ -270,13 +373,15 @@ pub fn patch(name: &str, content: &[u8]) -> (Vec<u8>, usize) {
         _ => None,
     };
     let wrapped = if wrap_source.is_some() { wrap_targets.len() } else { 0 };
-    if found.is_empty() && class_maps.is_empty() && wrapped == 0 {
+    if found.is_empty() && class_maps.is_empty() && all.is_empty() && wrapped == 0 {
         return (content.to_vec(), 0);
     }
 
     let mut specifiers: Vec<String> = found.iter().map(|f| format!("{} as {}{}", f.binding, INTERNAL_PREFIX, INTERNALS[f.internal].name)).collect();
     specifiers.extend(extra.iter().map(|(name, binding)| format!("{} as {}{}", binding, INTERNAL_PREFIX, name)));
     specifiers.extend(class_maps.iter().enumerate().map(|(index, binding)| format!("{} as {}{}", binding, CLASS_MAP_PREFIX, index)));
+
+    specifiers.extend(all.iter().map(|binding| format!("{} as {}{}", binding, EXPORT_ALL_PREFIX, binding)));
 
     let count = specifiers.len() + wrapped;
     if wrapped > 0 {
@@ -289,6 +394,9 @@ pub fn patch(name: &str, content: &[u8]) -> (Vec<u8>, usize) {
         found.iter().map(|f| INTERNALS[f.internal].name).chain(extra.iter().map(|(n, _)| n.as_str())).collect::<Vec<_>>().join(", "),
         class_maps.len()
     );
+    if !all.is_empty() {
+        log::info!("{}: exporting {} additional binding(s)", name, all.len());
+    }
 
     let exports_library_context_menu = found.iter().any(|f| INTERNALS[f.internal].name == LIBRARY_CONTEXT_MENU);
     if exports_library_context_menu {
@@ -350,6 +458,35 @@ mod tests {
     #[test]
     fn ignores_unrelated_call_expressions_and_classes() {
         let source = "var a=V(function(e){let{app:t,other:n}=e;return t});var b=class extends q.Component{OnChange(e){this.props.onChange(e)}};";
+        let (out, count) = patched(source);
+        assert_eq!(count, 0);
+        assert_eq!(out, source);
+    }
+
+    #[test]
+    fn exports_every_top_level_component_in_an_es_module() {
+        let source = "function a(e){return e}class b{}var c=class{},d=(e)=>e,f=U.forwardRef(function(e,t){return e}),g=memo(h),i=5,j={k:1},l=foo();export{a as keep};";
+        let (out, _) = patched(source);
+        for binding in ["b", "c", "d", "f", "g"] {
+            assert!(out.contains(&format!("{} as __millennium_x_{}", binding, binding)), "missing {}", binding);
+        }
+        for binding in ["a", "i", "j", "l"] {
+            assert!(!out.contains(&format!("{} as __millennium_x_{}", binding, binding)), "unexpected {}", binding);
+        }
+        assert!(crate::syntax::check(&out).is_empty());
+    }
+
+    #[test]
+    fn does_not_export_a_binding_twice() {
+        let source = "function a(e){return e}var b=class extends q.Component{OnChange(e){this.props.onSortChangeCallback(e.data)}};export{a as one,b as two};";
+        let (out, _) = patched(source);
+        assert!(!out.contains("__millennium_x_a"));
+        assert!(!out.contains("__millennium_x_b"));
+    }
+
+    #[test]
+    fn leaves_scripts_without_exports_alone() {
+        let source = "function a(e){return e}var b=class{};(function(){})();";
         let (out, count) = patched(source);
         assert_eq!(count, 0);
         assert_eq!(out, source);
@@ -484,6 +621,10 @@ mod tests {
             let text = std::str::from_utf8(&out).unwrap();
             if !crate::syntax::check(text).is_empty() {
                 invalid.push(name.clone());
+            }
+            let additional = text.matches(EXPORT_ALL_PREFIX).count();
+            if additional > 0 {
+                println!("  {} additional binding(s) in {} ({} ms)", additional, name, elapsed);
             }
             let tail = text.rfind("\nexport{").map(|index| &text[index..]).unwrap_or("");
             for specifier in tail.trim().trim_start_matches("export{").trim_end_matches("};").split(',') {
