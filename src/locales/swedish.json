@@ -237,7 +237,7 @@
     "logPanelErrorCount": "{0} fel",
     "logPanelWarningCount": "{0} varningar",
     "logPanelDecreaseFontSize": "Minska teckenstorleken",
-    "logPanelIncreaseFontSize": "Höj teckenstorleken",
+    "logPanelIncreaseFontSize": "Öka teckenstorleken",
     "logPanelCopiedToClipboard": "Kopierat till utklipp",
     "logPanelCopyToClipboard": "Kopiera till utklipp",
     "pluginPanelNoPluginsHeader": "Inga plugin hittade",
