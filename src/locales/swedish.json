@@ -46,7 +46,7 @@
     "optionReloadNow": "Starta om nu",
     "optionReloadLater": "Starta om senare",
     "optionReloadRequired": "Omstart krävs",
-    "optionPluginNeedsReload": "För att stänga av eller sätta på pluginsen så krävs en omstart. Är du säker på att du vill fortsätta?",
+    "optionPluginNeedsReload": "För att stänga av eller sätta på de valda plugins krävs en omstart. Är du säker på att du vill fortsätta?",
     "updatePanelUpdateNotifications": "Visa aviseringar",
     "updatePanelUpdateNotificationsTooltip": "Gör så att Millennium ger dig en påminnelse när något i ditt bibliotek kan uppdateras!",
     "customThemeSettingsColors": "Färger",
