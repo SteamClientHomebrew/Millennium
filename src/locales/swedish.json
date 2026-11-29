@@ -158,7 +158,7 @@
     "quickCssOpenEditor": "Öppna redigerare",
     "quickCssSizeOnDisk": "Storlek på disk",
     "quickCssCompiledRules": "Kompilerade regler för stilmallar (CSS)",
-    "quickCssDescription": "Snabb Stillmall (QuickCSS) är ett sätt att göra enkla ändringar för UI'n, utan att behöva ett helt nytt tema. Alla ändringar tillämpas direkt förutom webbsidor, dessa kräver en omladdning.",
+    "quickCssDescription": "QuickCSS är ett sätt att göra enkla ändringar för UI'n, utan att behöva ett helt nytt tema. Alla ändringar tillämpas direkt, förutom för webbsidor som behöver laddas om.",
     "quickCssStatusLoaded": "Status: Laddad",
     "quickCssStatsTitle": "Statistik för snabb stilmall (QuickCSS)",
     "quickCssWatchFile": "Övervaka fil",
