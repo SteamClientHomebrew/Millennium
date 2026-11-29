@@ -32,7 +32,7 @@
     "updatePanelNoUpdatesFound": "Inga uppdateringar finns, allt är redan uppdaterat!",
     "updatePanelUpdateChannel": "Uppdateringskanal",
     "updatePanelUpdateChannelTooltip": "Välj vilken kanal du vill få uppdateringar ifrån.",
-    "updatePanelBetaWarning": "Varning: Experimentella versioner kan vara ostabila och buggiga. Använd endast denna kanal ifall du förstår riskerna.",
+    "updatePanelBetaWarning": "Varning: Experimentella versioner kan vara ostabila och innehålla buggar. Använd endast denna kanal ifall du förstår riskerna.",
     "updatePanelStableChannel": "Stabil",
     "updatePanelBetaChannel": "Experimentell (Beta)",
     "ViewMore": "Visa fler",
