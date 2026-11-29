@@ -66,7 +66,7 @@
     "message1162025SecurityUpdate": "Vi har bestämt oss för att uppdatera våra säkerhetsprotokoll för eran och hela gemenskapens fördel. 27/3/2025 bestämde vi att lägga till sätt att explicit fråga er om ni vill få uppdateringar från Millennium.",
     "message1162025SecurityUpdateTooltip": "Detta gäller endast för Millenniumuppdateringar, inte teman och plugin som hanteras separat och aldrig automatiskt.",
     "toggleWantsMillenniumUpdates": "Vill du att Millennium ska söka efter uppdateringar automatiskt?",
-    "toggleWantsMillenniumUpdatesTooltip": "Om denna inställning är på kommer Millennium att söka efter uppdateringar automatiskt. De kommer INTE att installeras automatiskt förutom ifall du stängt av notiser nedan. En popup-ruta ger dig valet att uppdatera eller avböja.",
+    "toggleWantsMillenniumUpdatesTooltip": "Om denna inställning är på kommer Millennium att söka efter uppdateringar automatiskt. De kommer INTE att installeras automatiskt om du inte stängt av notiser nedan. En popup-ruta ger dig valet att uppdatera eller avböja.",
     "toggleWantsMillenniumUpdatesNotifications": "Vill du få notiser när uppdateringar finns att hämta? (som denna rutan)",
     "toggleWantsMillenniumUpdatesNotificationsTooltip": "Om \"Sök efter uppdateringar\" är på, en uppdatering hittas, och även denna inställning är på, så får du en popup-ruta med valet att uppdatera eller stanna på nuvarande version. Om samma händer UTAN denna inställning på så installeras uppdateringar automatiskt, utan popup-ruta.",
     "updateSecurityWarning": "Det rekommenderas starkt att behålla dessa inställningar PÅ, så att du alltid har dom senaste fixarna. Om Millennium inte uppdateras så kan du riskera buggar, säkerhetshot eller andra problem.",
