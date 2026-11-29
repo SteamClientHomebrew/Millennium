@@ -81,7 +81,7 @@
     "updatePanelShowUpdateNotifications": "Visa uppdateringsnotiser",
     "HoldOn": "Vänta!",
     "updateFailedPluginRunning": "Millennium kan inte uppdatera \"{0}\" medan det körs, stäng av det först och försök igen.",
-    "themeAndPluginUpdateNotification": "Millennium hittade {0} tillgänglig {1}",
+    "themeAndPluginUpdateNotification": "Millennium hittade {0} tillgänglig(a) {1}",
     "updateSingular": "uppdatering",
     "updatePlural": "uppdateringar",
     "updatePanelErrorHeader": "Ett fel inträffade under sökningen efter uppdateringar!",
