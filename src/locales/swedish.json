@@ -160,7 +160,7 @@
     "quickCssCompiledRules": "Kompilerade regler för stilmallar (CSS)",
     "quickCssDescription": "QuickCSS är ett sätt att göra enkla ändringar för UI'n, utan att behöva ett helt nytt tema. Alla ändringar tillämpas direkt, förutom för webbsidor som behöver laddas om.",
     "quickCssStatusLoaded": "Status: Laddad",
-    "quickCssStatsTitle": "Statistik för snabb stilmall (QuickCSS)",
+    "quickCssStatsTitle": "Statistik för QuickCSS",
     "quickCssWatchFile": "Övervaka fil",
     "quickCssWatchFileDescription": "Övervaka och tillämpa ändringar automatiskt när en snabb stilmall ändras externt.",
     "quickAccessEmptyLibrary": "Inget att se här!",
