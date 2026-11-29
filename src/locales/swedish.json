@@ -224,7 +224,7 @@
     "crashModalPluginDatabase": "Plugindatabasen",
     "crashModalDescPost": "och felanmäl direkt till dess repo \u2014 inte till själva databasen. Kolla efter existerande felanmälningar först för att undvika dubbletter, och bifoga slutkoden och filerna från minnesdumpen nedan.",
     "crashModalDeveloperInfo": "Info för utvecklare",
-    "crashModalExitCode": "Slutkod",
+    "crashModalExitCode": "Returkod",
     "crashModalExitCodeDescription": "Slutkoden från processen. Inkludera denna när du rapporterar buggen.",
     "crashModalCrashDump": "Kraschdump",
     "crashModalCrashDumpDescription": "Följande mapp innehåller kraschdumpar som kan ha genererats av pluginet. Inkludera relevanta kraschdumpar när du rapporterar buggen.",
