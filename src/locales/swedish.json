@@ -134,7 +134,7 @@
     "headerNetwork": "Nätverk",
     "optionProxyUrl": "Proxy-URL",
     "optionProxyUrlDescription": "Dirigera Millenniums nätverksförfrågningar genom en proxy. Stöjder HTTP, HTTPS, och SOCKS5 (t.ex. http://värd:port, socks5://värd:port). Lämna tomt för direktanslutning.",
-    "optionProxyUrlPlaceholder": "t. ex. http://127.0.0.1:7890",
+    "optionProxyUrlPlaceholder": "t.ex. http://127.0.0.1:7890",
     "optionProxyUsername": "Proxyns Användarnamn",
     "optionProxyPassword": "Proxyns Lösenord",
     "optionSet": "Tillämpa",
