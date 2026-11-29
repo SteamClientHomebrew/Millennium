@@ -112,7 +112,7 @@
     "errorFailedToFetchTheme": "Misslyckades hämta temainformation: ",
     "errorFailedToFetchPlugin": "Misslyckades hämta plugininformation: ",
     "errorInvalidID": "ID:et är tomt eller ogiltigt",
-    "warnProceedInstallation": "Är du säker att du vill fortsätta med installationen?",
+    "warnProceedInstallation": "Är du säker på att du vill fortsätta med installationen?",
     "strMillenniumUpdate": "Millenniumuppdateringar",
     "strByAuthor": "Av {0}",
     "strUpdatingTheme": "Uppdaterar tema...",
