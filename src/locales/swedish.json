@@ -162,7 +162,7 @@
     "quickCssStatusLoaded": "Status: Laddad",
     "quickCssStatsTitle": "Statistik för QuickCSS",
     "quickCssWatchFile": "Övervaka fil",
-    "quickCssWatchFileDescription": "Övervaka och tillämpa ändringar automatiskt när en snabb stilmall ändras externt.",
+    "quickCssWatchFileDescription": "Övervaka och tillämpa ändringar automatiskt när QuickCSS ändras externt.",
     "quickAccessEmptyLibrary": "Inget att se här!",
     "quickAccessEmptyLibraryBody": "Ditt bibliotek är tomt, det finns inget här att hantera.",
     "themeIsNotConfigurable": "Detta tema går ej att konfigurera!",
