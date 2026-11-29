@@ -260,7 +260,7 @@
     "millenniumUpdateLinux": "För att uppdatera Millennium till {0}, kör följande kommando i din terminal:\n\n`{1}`",
     "legacyPluginModalTitle": "Kompatibilitetsvarning för plugin",
     "legacyPluginModalBody": "OBS! Följande plugins var skapta till en äldre version av Millennium och fungerar inte längre. Goda nyheter — en uppdatering kan redan vara tillgänglig!",
-    "legacyPluginModalViewUpdates": "Se Uppdateringar",
+    "legacyPluginModalViewUpdates": "Se uppdateringar",
     "legacyPluginModalDismiss": "Stäng",
     "legacyPluginDisabledTooltip": "Detta plugin är utdaterat och fungerar inte längre — men en uppdatering finns tillgänglig. Installera den för att fortsätta använda detta plugin.",
     "supersededPluginModalTitle": "⚠️ Åtgärd krävs",
