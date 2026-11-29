@@ -259,7 +259,7 @@
     "millenniumUpdateMacOS": "Automatiska Millenniumuppdateringar finns ej ännu till macOS.\n\n Bygg om nuvarande branch, ominstallera med `./scripts/install_macos.sh --repair`, starta sedan om Steam för att färdigställa uppdateringen till {0}.",
     "millenniumUpdateLinux": "För att uppdatera Millennium till {0}, kör följande kommando i din terminal:\n\n`{1}`",
     "legacyPluginModalTitle": "Kompatibilitetsvarning för plugin",
-    "legacyPluginModalBody": "OBS! Följande plugins var skapta till en äldre version av Millennium och fungerar inte längre. Goda nyheter — en uppdatering kan redan vara tillgänglig!",
+    "legacyPluginModalBody": "OBS! Följande plugins byggdes för en äldre version av Millennium och fungerar inte längre. Goda nyheter — en uppdatering kan redan vara tillgänglig!",
     "legacyPluginModalViewUpdates": "Se uppdateringar",
     "legacyPluginModalDismiss": "Stäng",
     "legacyPluginDisabledTooltip": "Detta plugin är utdaterat och fungerar inte längre — men en uppdatering finns tillgänglig. Installera den för att fortsätta använda detta plugin.",
