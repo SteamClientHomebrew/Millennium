@@ -38,15 +38,36 @@ export const WelcomeModalComponent = (): JSX.Element | null => {
 	useEffect(() => {
 		let cancelled = false;
 
-		/** The config may not have arrived from the backend yet on the first render */
-		settingsManager.ready.then((config) => {
-			if (cancelled || config.misc.hasShownWelcomeModal) {
+		settingsManager.whenReady().then(() => {
+			if (cancelled || settingsManager.config.misc.hasShownWelcomeModal) {
 				return;
 			}
 
-			config.misc.hasShownWelcomeModal = true;
+			settingsManager.config.misc.hasShownWelcomeModal = true;
 			settingsManager.forceSaveConfig();
-			showWelcomeModal();
+
+			let welcomeModalWindow: ShowModalResult;
+
+			const WelcomeModal = () => {
+				return (
+					<ConfirmModal
+						strTitle={locale.strWelcomeModalTitle}
+						strDescription={<Markdown options={{ overrides: { a: { props: { target: '_blank' } } } }}>{locale.strWelcomeModalDescription}</Markdown>}
+						strOKButtonText={locale.strWelcomeModalOKButton}
+						bAlertDialog={true}
+						bDisableBackgroundDismiss={true}
+						bHideCloseIcon={true}
+						onOK={() => {
+							welcomeModalWindow?.Close();
+						}}
+					/>
+				);
+			};
+
+			welcomeModalWindow = showModal(<WelcomeModal />, pluginSelf.mainWindow, {
+				popupHeight: 475,
+				popupWidth: 625,
+			});
 		});
 
 		return () => {
@@ -55,29 +76,4 @@ export const WelcomeModalComponent = (): JSX.Element | null => {
 	}, []);
 
 	return null;
-};
-
-const showWelcomeModal = () => {
-	let welcomeModalWindow: ShowModalResult;
-
-	const WelcomeModal = () => {
-		return (
-			<ConfirmModal
-				strTitle={locale.strWelcomeModalTitle}
-				strDescription={<Markdown options={{ overrides: { a: { props: { target: '_blank' } } } }}>{locale.strWelcomeModalDescription}</Markdown>}
-				strOKButtonText={locale.strWelcomeModalOKButton}
-				bAlertDialog={true}
-				bDisableBackgroundDismiss={true}
-				bHideCloseIcon={true}
-				onOK={() => {
-					welcomeModalWindow?.Close();
-				}}
-			/>
-		);
-	};
-
-	welcomeModalWindow = showModal(<WelcomeModal />, pluginSelf.mainWindow, {
-		popupHeight: 475,
-		popupWidth: 625,
-	});
 };

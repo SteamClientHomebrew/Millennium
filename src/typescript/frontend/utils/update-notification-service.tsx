@@ -65,7 +65,7 @@ export const notificationService = {
 	async showNotifications() {
 		await sleep(3000);
 		if (!pluginSelf?.millenniumUpdates?.hasUpdate) return;
-		if ((await settingsManager.ready).general.onMillenniumUpdate === OnMillenniumUpdate.NOTIFY) {
+		if ((await settingsManager.whenReady()).general.onMillenniumUpdate === OnMillenniumUpdate.NOTIFY) {
 			notificationService.notifyMillenniumUpdates();
 		}
 	},

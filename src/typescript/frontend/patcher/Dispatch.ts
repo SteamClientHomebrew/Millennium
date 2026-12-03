@@ -20,7 +20,7 @@ export const DOMModifier = {
 	 * @param localPath relative/absolute path to CSS module
 	 */
 	AddStyleSheet: async (document: Document, localPath: string) => {
-		if (!(await settingsManager.ready).general.injectCSS) return;
+		if (!(await settingsManager.whenReady()).general.injectCSS) return;
 		if (document.querySelectorAll(`link[href='${localPath}']`).length) return;
 
 		document.head.appendChild(
@@ -37,7 +37,7 @@ export const DOMModifier = {
 	 * @param localPath relative/absolute path to CSS module
 	 */
 	AddJavaScript: async (document: Document, localPath: string) => {
-		if (!(await settingsManager.ready).general.injectJavascript) return;
+		if (!(await settingsManager.whenReady()).general.injectJavascript) return;
 		if (document.querySelectorAll(`script[src='${localPath}'][type='module']`).length) return;
 
 		document.head.appendChild(

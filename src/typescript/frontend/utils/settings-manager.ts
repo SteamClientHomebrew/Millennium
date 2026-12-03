@@ -35,18 +35,17 @@ class SettingsManager {
 	private settings!: AppConfig;
 	private updateFn: ((recipe: (draft: AppConfig) => void) => void) | null = null;
 	private pendingUpdates: ((draft: AppConfig) => void)[] = [];
-
-	/**
-	 * Resolves once the config has been read from the backend.
-	 * Until then `config` is undefined: code running at startup should await this instead of reading `config` directly.
-	 */
-	public readonly ready: Promise<AppConfig>;
+	private readonly ready: Promise<AppConfig>;
 
 	constructor() {
 		this.ready = backend.config.millennium.getConfig().then((cfg) => {
-			this.settings ??= cfg;
-			return this.settings;
+			this.settings = cfg;
+			return cfg;
 		});
+	}
+
+	public whenReady(): Promise<AppConfig> {
+		return this.ready;
 	}
 
 	public getConfig(): AppConfig {
