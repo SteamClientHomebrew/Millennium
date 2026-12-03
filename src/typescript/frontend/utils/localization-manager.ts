@@ -48,6 +48,8 @@ import hungarian from '../../../locales/hungarian.json';
 import koreana from '../../../locales/koreana.json';
 import latam from '../../../locales/latam.json';
 import dutch from '../../../locales/dutch.json';
+import bulgarian from '../../../locales/bulgarian.json';
+import danish from '../../../locales/danish.json';
 import norwegian from '../../../locales/norwegian.json';
 import { Logger } from './Logger';
 
@@ -93,6 +95,8 @@ const localizationFiles: { [key: string]: LocalizationData } = {
 	koreana,
 	latam,
 	dutch,
+	bulgarian,
+	danish,
 	norwegian,
 	// Add other languages here
 };
