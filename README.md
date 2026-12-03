@@ -57,7 +57,7 @@ SteamClientHomebrew only maintains the english locales. If any changes are made 
 
 Translation coverage by language, relative to English. Coverage counts non-empty entries for keys in the English locale; missing entries fall back to English.
 
-All 21 community-managed [locales](./src/locales) currently cover all 268 strings in the English locale.
+Locales that have not yet translated recent additions to the English locale fall back to English for those strings.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/i18n-coverage-dark.svg">
