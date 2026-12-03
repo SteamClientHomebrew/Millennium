@@ -122,7 +122,7 @@ export class RenderPluginComponent extends Component<PluginComponentProps, Rende
 		const reason = !plugin.enabled ? locale.pluginIsNotEnabled : locale.pluginIsNotConfigurable;
 
 		const millenniumPluginConfigMenuItem = () => (
-			<DesktopTooltip toolTipContent={reason} direction="left">
+			<DesktopTooltip toolTipContent={reason} direction="left" bDisabled={isPluginConfigurable}>
 				<MenuItem onSelected={this.openPluginSettings.bind(this)} disabled={!isPluginConfigurable}>
 					{locale.strConfigure}
 				</MenuItem>
@@ -130,7 +130,7 @@ export class RenderPluginComponent extends Component<PluginComponentProps, Rende
 		);
 
 		const chromeExtensionConfigMenuItem = () => (
-			<DesktopTooltip toolTipContent={reason} direction="left">
+			<DesktopTooltip toolTipContent={reason} direction="left" bDisabled={plugin.enabled}>
 				<MenuItem onSelected={this.openPluginSettings.bind(this)}>{locale.strConfigure}</MenuItem>
 			</DesktopTooltip>
 		);
