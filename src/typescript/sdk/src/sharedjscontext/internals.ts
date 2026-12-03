@@ -1,6 +1,6 @@
 import { findClass } from './class-mapper';
 import { Logger } from './logger';
-import { forEachExport, hookInternal, sourceOf } from './module-registry';
+import { forEachExport, hasHookExports, hookInternal, sourceOf } from './module-registry';
 
 const logger = new Logger('Internals');
 
@@ -50,12 +50,15 @@ function scan() {
 	scanned = true;
 
 	const matches = new Map<string, Set<any>>();
-	const rowCandidates = new Map<any, (...args: any[]) => any>();
+	const moduleOf = new Map<any, string>();
+	const rowCandidates = new Map<any, { render: (...args: any[]) => any; moduleId: string }>();
 
-	forEachExport((value) => {
+	forEachExport((value, _name, moduleId) => {
 		if (value && typeof value === 'object' && typeof value.render === 'function') {
 			const renderSource = sourceOf(value.render);
-			if (renderSource.length < ROW_MAX_SOURCE_LENGTH && renderSource.includes(ROW_NEEDLE) && renderSource.includes('role:')) rowCandidates.set(value, value.render);
+			if (renderSource.length < ROW_MAX_SOURCE_LENGTH && renderSource.includes(ROW_NEEDLE) && renderSource.includes('role:')) {
+				rowCandidates.set(value, { render: value.render, moduleId });
+			}
 			return;
 		}
 
@@ -65,8 +68,8 @@ function scan() {
 		for (const definition of DEFINITIONS) {
 			if (!source.includes(definition.needle) || !definition.pattern.test(source)) continue;
 			(matches.get(definition.name) ?? matches.set(definition.name, new Set()).get(definition.name)!).add(value);
+			moduleOf.set(value, moduleId);
 		}
-
 	});
 
 	for (const definition of DEFINITIONS) {
@@ -76,9 +79,12 @@ function scan() {
 	}
 
 	const rowClass = findClass('PanelSectionRow');
-	if (typeof rowClass !== 'string') return;
+	const sectionModule = moduleOf.get(resolved.PanelSection);
+	if (typeof rowClass !== 'string' || sectionModule === undefined) return;
 
-	const rows = [...rowCandidates].filter(([, render]) => {
+	const rows = [...rowCandidates].filter(([, { render, moduleId }]) => {
+		if (moduleId !== sectionModule) return false;
+
 		try {
 			return String(render({}, null)?.props?.className ?? '').includes(rowClass);
 		} catch {
@@ -93,6 +99,6 @@ export function nativeInternal<T = any>(name: string): T | undefined {
 	const fromHook = hookInternal(name);
 	if (fromHook !== undefined) return fromHook;
 
-	if (!scanned) scan();
+	if (!scanned && hasHookExports()) scan();
 	return resolved[name];
 }

@@ -186,12 +186,16 @@ async function initEsmModuleCache() {
 }
 
 const hookInternals: Record<string, any> = {};
+let hookExportsPresent = false;
 
 export const hookInternal = (name: string): any => hookInternals[name];
+
+export const hasHookExports = (): boolean => hookExportsPresent;
 
 function collectMillenniumExports() {
 	for (const namespace of modules.values()) {
 		for (const key of Object.keys(namespace)) {
+			if (key.startsWith(EXPORT_ALL_EXPORT_PREFIX)) hookExportsPresent = true;
 			if (key.startsWith(INTERNAL_EXPORT_PREFIX)) hookInternals[key.slice(INTERNAL_EXPORT_PREFIX.length)] = namespace[key];
 			else if (key.startsWith(CLASS_MAP_EXPORT_PREFIX)) millenniumClassMaps.push(namespace[key]);
 		}
@@ -217,10 +221,21 @@ function naturalView(m: Module): Module {
 	for (const key in m) {
 		if (!key.startsWith(EXPORT_ALL_EXPORT_PREFIX)) continue;
 
-		view = {};
+		const live: Module = {};
 		for (const name of Object.keys(m)) {
-			if (!name.startsWith(EXPORT_ALL_EXPORT_PREFIX)) view[name] = m[name];
+			if (name.startsWith(EXPORT_ALL_EXPORT_PREFIX)) continue;
+			Object.defineProperty(live, name, {
+				enumerable: true,
+				get: () => {
+					try {
+						return m[name];
+					} catch {
+						return undefined;
+					}
+				},
+			});
 		}
+		view = live;
 		break;
 	}
 
