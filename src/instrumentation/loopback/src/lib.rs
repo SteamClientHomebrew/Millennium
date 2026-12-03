@@ -116,7 +116,7 @@ fn patch_bytes(url_str: &str, path_str: &str, content: Vec<u8>) -> Vec<u8> {
         .unwrap_or(path_str);
 
     let content = if url::is_js_url(url_str) {
-        let (rewritten, changed) = css_classes::patch(name, &content);
+        let (rewritten, changed) = css_classes::patch(name, Path::new(path_str), &content);
         if !changed {
             content
         } else {
