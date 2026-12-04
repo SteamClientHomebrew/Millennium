@@ -256,7 +256,7 @@
   "themeInstallerDescription": "Instale um tema de usuário a partir de um ID. Esses IDs podem ser encontrados após selecionar um tema em",
   "quickCssEditorTitle": "Editor do Quick CSS",
   "updateCompletePendingRestart": "Reinicialização pendente",
-  "millenniumUpdateMacOS": "As atualizações automáticas do Millennium ainda não estão disponíveis no macOS.\n\nRecompile a branch atual, reinstale com `./scripts/install_macos.sh --repair` e reinicie o Steam para concluir a atualização para {0}.",
+  "millenniumUpdateMacOS": "As atualizações automáticas do Millennium ainda não estão disponíveis no macOS.\n\nRecompile a branch atual, reinstale com `millennium setup` e reinicie o Steam para concluir a atualização para {0}.",
   "millenniumUpdateLinux": "Para atualizar o Millennium para {0}, execute o seguinte comando no seu terminal:\n\n`{1}`",
   "legacyPluginModalTitle": "Aviso de compatibilidade de plugins",
   "legacyPluginModalBody": "Atenção! Os plugins a seguir foram criados para uma versão mais antiga do Millennium e não funcionam mais. Boa notícia: uma atualização já pode estar disponível!",

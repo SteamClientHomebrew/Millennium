@@ -688,10 +688,10 @@ void register_mep_handlers(router& router, std::shared_ptr<plugin_loader> loader
             auto ctx_s = ctx_weak.lock();
             if (!ctx_s) return;
             ctx_s->push({
-                { "type",            "event"                    },
-                { "subscription_id", captured_sub_id            },
-                { "plugin",          captured_name              },
-                { "data",            normalize_patch_entry(ev)  },
+                { "type",            "event"                   },
+                { "subscription_id", captured_sub_id           },
+                { "plugin",          captured_name             },
+                { "data",            normalize_patch_entry(ev) },
             });
         });
         state->patch_listener_id.store(patch_id);
@@ -773,9 +773,10 @@ void register_mep_handlers(router& router, std::shared_ptr<plugin_loader> loader
     router.register_handler("sdk.ready", [](const request_t& req, const std::shared_ptr<client_context>& ctx)
     {
         if (!ctx) return response_t::err(req.id, "sdk.ready requires a live connection");
+        const bool replay = !req.params.is_object() || req.params.value("replay", true);
 
         auto& bus = sdk_ready_bus::instance();
-        const auto last = bus.get_last();
+        const auto last = replay ? bus.get_last() : std::nullopt;
 
         auto cancelled = std::make_shared<std::atomic<bool>>(false);
         auto listener_id_r = std::make_shared<std::atomic<int>>(-1);
@@ -801,7 +802,7 @@ void register_mep_handlers(router& router, std::shared_ptr<plugin_loader> loader
                 { "subscription_id", captured_sub_id                                                                        },
                 { "data",            { { "millennium_version", ev.millennium_version }, { "sdk_version", ev.sdk_version } } },
             });
-        });
+        }, replay);
 
         listener_id_r->store(id);
 
