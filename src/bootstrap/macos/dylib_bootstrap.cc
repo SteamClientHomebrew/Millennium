@@ -1,4 +1,3 @@
-#ifdef __APPLE__
 #include <dlfcn.h>
 #include <libgen.h>
 #include <libproc.h>
@@ -106,4 +105,3 @@ __attribute__((destructor)) static void bootstrap_cleanup()
     dlclose(g_millennium_handle);
     g_millennium_handle = nullptr;
 }
-#endif

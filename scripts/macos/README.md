@@ -15,12 +15,13 @@ curl -fsSL https://raw.githubusercontent.com/SteamClientHomebrew/Millennium/main
 
 ## Build
 
-Each architecture has its own build: pick `arm64` for Apple silicon or `x86_64`
-for Intel. Homebrew's `openssl@3` must be installed for that architecture.
+Build natively with the `arm64` preset on Apple silicon or `x86_64` on Intel.
 
 ```sh
-cmake --preset osx-arm64-release -DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)
+brew install ninja openssl@3 libnghttp2 brotli zstd xz
+cmake --preset osx-arm64-release -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
 cmake --build build/osx-arm64-release --target macos_runtime
+bash scripts/macos/package.sh build/osx-arm64-release millennium-darwin-arm64.tar.gz
 ```
 
 ## Use

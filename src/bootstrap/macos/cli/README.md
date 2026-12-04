@@ -51,7 +51,3 @@ Steam started under Rosetta.
 ```sh
 log stream --info --predicate 'subsystem == "app.steambrew.millennium"'
 ```
-
-## Build
-
-`./build.sh` compiles `millennium` for this Mac and signs it ad hoc.

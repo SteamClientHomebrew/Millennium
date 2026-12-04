@@ -117,18 +117,14 @@ mod tests {
     #[test]
     fn rejects_parent_directory_traversal() {
         assert!(local_path_from_lb_url("https://steamloopback.host/../../etc/passwd").is_none());
-        assert!(
-            local_path_from_lb_url("https://steamloopback.host/css/../../../etc/passwd").is_none()
-        );
+        assert!(local_path_from_lb_url("https://steamloopback.host/css/../../../etc/passwd").is_none());
     }
 
     #[cfg(windows)]
     #[test]
     fn rejects_windows_absolute_paths() {
         assert!(local_path_from_lb_url("https://steamloopback.host/C:/Windows/win.ini").is_none());
-        assert!(
-            local_path_from_lb_url("https://steamloopback.host/\\\\server\\share\\file").is_none()
-        );
+        assert!(local_path_from_lb_url("https://steamloopback.host/\\\\server\\share\\file").is_none());
     }
 
     #[test]

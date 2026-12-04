@@ -1,4 +1,3 @@
-#ifdef __APPLE__
 #include "cef_cdp_bridge.h"
 
 #include <dispatch/dispatch.h>
@@ -225,20 +224,16 @@ static void connect_runtime(cef_browser_t* browser, struct sockaddr_un addr, int
     });
 }
 
-int millennium_cdp_bridge_start(cef_browser_t* browser, const char* socket_path, void* cef)
+void millennium_cdp_bridge_start(cef_browser_t* browser, const char* socket_path, void* cef)
 {
     g.log = os_log_create("app.steambrew.millennium", "cdp");
 
-    int (*version_info)(int entry) = cef ? dlsym(cef, "cef_version_info") : NULL;
-    cef_post_task = cef ? dlsym(cef, "cef_post_task") : NULL;
-    if (!version_info || !cef_post_task) {
-        os_log_error(g.log, "CEF exports are missing; the CDP bridge stays off");
-        return -1;
-    }
+    int (*version_info)(int entry) = dlsym(cef, "cef_version_info");
+    cef_post_task = dlsym(cef, "cef_post_task");
     const int major = version_info(0);
     if (major != CEF_LAYOUT_MAJOR) {
         os_log_error(g.log, "CEF %d is not the CEF %d layout this bridge was built for; the CDP bridge stays off", major, CEF_LAYOUT_MAJOR);
-        return -1;
+        return;
     }
 
     struct sockaddr_un addr = { .sun_family = AF_UNIX };
@@ -248,6 +243,4 @@ int millennium_cdp_bridge_start(cef_browser_t* browser, const char* socket_path,
     dispatch_async(g.queue, ^{
         connect_runtime(browser, addr, 100);
     });
-    return 0;
 }
-#endif

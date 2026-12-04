@@ -108,34 +108,19 @@ void file_watcher::watch_loop()
 #elif defined(__APPLE__)
 void file_watcher::watch_loop()
 {
-    /* macOS has no inotify; poll last_write_time on an interval. The debounce
-       window collapses a burst of writes into a single on_change callback. */
-    auto lastModTime = std::filesystem::exists(m_file_path) ? std::filesystem::last_write_time(m_file_path) : std::filesystem::file_time_type{};
-
-    const auto pollInterval = std::chrono::milliseconds(500);
-
+    // No inotify: poll the modification time, then let a burst of writes settle.
+    std::error_code error;
+    auto seen = std::filesystem::last_write_time(m_file_path, error);
     while (m_running.load()) {
-        std::this_thread::sleep_for(pollInterval);
-        if (!m_running.load()) break;
-        if (!std::filesystem::exists(m_file_path)) continue;
-
-        auto currentModTime = std::filesystem::last_write_time(m_file_path);
-        if (currentModTime == lastModTime) continue;
-
-        /* debounce: let a burst of writes settle before firing */
-        while (m_running.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        auto now = std::filesystem::last_write_time(m_file_path, error);
+        if (error || now == seen) continue;
+        do {
+            seen = now;
             std::this_thread::sleep_for(m_debounce);
-            if (!std::filesystem::exists(m_file_path)) break;
-            auto settledModTime = std::filesystem::last_write_time(m_file_path);
-            if (settledModTime == currentModTime) break;
-            currentModTime = settledModTime;
-        }
-
-        /* only fire if the file still exists, matching the inotify branch */
-        if (m_running.load() && std::filesystem::exists(m_file_path)) {
-            lastModTime = std::filesystem::last_write_time(m_file_path);
-            if (m_on_change) m_on_change();
-        }
+            now = std::filesystem::last_write_time(m_file_path, error);
+        } while (!error && now != seen);
+        if (!error && m_running.load() && m_on_change) m_on_change();
     }
 }
 #else

@@ -56,5 +56,6 @@ fail_bootstrap=1 run_cli install --from "$update"
 test -e "$agent_state"
 test "$(readlink "$runtime/current")" != "$before"
 cmp "$build/millennium" "$runtime/current/millennium"
+mkdir "$runtime/v3.5.0"
 run_cli uninstall
 test ! -e "$runtime"

@@ -363,7 +363,7 @@ pub unsafe extern "C" fn lb_patch_content(
 
 #[test]
 fn builtin_exports_work_without_plugin_ipc() {
-    let source = b"function bL(e){let{nProgress:t,nTransitionSec:n=1,margin:r=`none`}=e;return t}export{bL as unrelated};";
+    let source = b"var a=1,ama=V(function(e){let{app:t,sortByType:n,context:r,id:i,onClick:o}=e;return null});export{a as unrelated};";
     let output = patch_bytes(
         "https://steamloopback.host/test.js",
         "test.js",
@@ -371,5 +371,5 @@ fn builtin_exports_work_without_plugin_ipc() {
     );
     assert!(std::str::from_utf8(&output)
         .unwrap()
-        .contains("bL as __millennium_internal_ProgressBar"));
+        .contains("ama as __millennium_internal_LibraryItemSortMetric"));
 }

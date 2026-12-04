@@ -273,7 +273,7 @@ jobs:
           bun-version: latest
 
       - name: Install Dependencies
-        run: brew install ninja openssl@3
+        run: brew install ninja openssl@3 libnghttp2 brotli zstd xz
 
       - name: Build Millennium
         run: |
@@ -286,16 +286,9 @@ jobs:
 
       - name: Package Millennium
         run: |
-          # The payload `millennium setup --from` stages. tar keeps the executable bits
-          # and ad-hoc signatures that an artifact zip would drop.
-          build=build/osx-${{ matrix.arch }}-release
-          payload=~/package/millennium
-          mkdir -p "$payload"
-          cp "$build"/{libmillennium,libmillennium_bootstrap,libmillennium_child_hook,libmillennium_hhx64}.dylib \
-             "$build"/millennium "$build"/libmillennium_luavm_* "$payload/"
-          tar -czf ~/package/millennium-darwin-${{ matrix.arch }}.tar.gz -C "$payload" .
-          find "$payload" -type f -exec stat -f %z {} + | awk '{ s += $1 } END { print s }' \
-            > ~/package/millennium-darwin-${{ matrix.arch }}.installsize
+          mkdir -p ~/package
+          bash scripts/macos/package.sh build/osx-${{ matrix.arch }}-release \
+            ~/package/millennium-darwin-${{ matrix.arch }}.tar.gz
 
       - name: Upload Build Artifact
         uses: actions/upload-artifact@v7

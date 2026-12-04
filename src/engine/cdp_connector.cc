@@ -366,8 +366,8 @@ void socket_utils::connect_socket(std::shared_ptr<socket_utils::socket_t> socket
 
 #include <atomic>
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <fcntl.h>
 #include <memory>
 #include <poll.h>
@@ -386,10 +386,8 @@ namespace
 {
 int listen_unix(const char* path)
 {
-    sockaddr_un addr{};
-    addr.sun_family = AF_UNIX;
-    if (!path || !path[0] || strlen(path) >= sizeof(addr.sun_path)) return -1;
-    strcpy(addr.sun_path, path);
+    sockaddr_un addr{ .sun_family = AF_UNIX };
+    snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", path);
 
     const int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -502,9 +500,6 @@ void serve_cdp_conn(int conn, int stop_fd, const std::shared_ptr<socket_utils::s
     } catch (const std::exception& e) {
         LOG_ERROR("[{}] Exception in onConnect: {}", props->name, e.what());
         alive->store(false);
-    } catch (...) {
-        LOG_ERROR("[{}] Unknown exception in onConnect.", props->name);
-        alive->store(false);
     }
     reader.join();
     close(conn);
@@ -514,18 +509,13 @@ void serve_cdp_conn(int conn, int stop_fd, const std::shared_ptr<socket_utils::s
 
 void socket_utils::connect_socket(std::shared_ptr<socket_utils::socket_t> props)
 {
-    if (!props->on_connect) {
-        LOG_ERROR("[{}] No CDP connection handler.", props->name);
-        return;
-    }
-
     const char* cdp_path = std::getenv("MILLENNIUM_CDP_SOCKET");
     const char* loopback_path = std::getenv("MILLENNIUM_LOOPBACK_SOCKET");
     const int cdp_fd = listen_unix(cdp_path);
     const int loopback_fd = listen_unix(loopback_path);
     int stop[2] = { -1, -1 };
     if (cdp_fd < 0 || loopback_fd < 0 || pipe(stop) != 0) {
-        LOG_ERROR("[{}] Could not listen on '{}' and '{}'.", props->name, cdp_path ? cdp_path : "", loopback_path ? loopback_path : "");
+        LOG_ERROR("[{}] Could not listen on '{}' and '{}'.", props->name, cdp_path, loopback_path);
         if (cdp_fd >= 0) close(cdp_fd);
         if (loopback_fd >= 0) close(loopback_fd);
         return;

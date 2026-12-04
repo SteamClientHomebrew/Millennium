@@ -1,4 +1,3 @@
-#ifdef __APPLE__
 // Inserted with DYLD_INSERT_LIBRARIES into the processes steam_osx spawns. In the
 // CEF browser it loads hhx64 and hands it cef_browser_host_create_browser, which
 // Steam Helper resolves through dlsym; elsewhere it only forwards dlsym. Every
@@ -22,7 +21,7 @@
 static const char kCreateBrowser[] = "cef_browser_host_create_browser";
 
 // hhx64's millennium_hook_cef_export: takes the real export, returns its replacement.
-static void* (*g_hook_export)(const char* symbol, void* real);
+static void* (*g_hook_export)(void* real);
 
 // dyld does not interpose this image's own calls, so `dlsym` here is the real one.
 // Every other lookup is a tail call, which keeps the caller's return address and
@@ -31,7 +30,7 @@ static void* millennium_dlsym(void* handle, const char* symbol)
 {
     if (g_hook_export && symbol && strcmp(symbol, kCreateBrowser) == 0) {
         void* real = dlsym(handle, symbol);
-        return real ? g_hook_export(symbol, real) : NULL;
+        return real ? g_hook_export(real) : NULL;
     }
     __attribute__((musttail)) return dlsym(handle, symbol);
 }
@@ -96,4 +95,3 @@ __attribute__((constructor)) static void child_hook_init(void)
     g_hook_export = dlsym(hhx64, "millennium_hook_cef_export");
     if (!g_hook_export) os_log_error(log, "hhx64 has no millennium_hook_cef_export");
 }
-#endif

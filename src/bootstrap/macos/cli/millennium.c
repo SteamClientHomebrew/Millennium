@@ -1,9 +1,5 @@
 // millennium — the macOS command for Millennium. See cli/README.md.
 
-#if !defined(__APPLE__) || !(defined(__aarch64__) || defined(__x86_64__))
-#error "millennium targets arm64 and x86_64 macOS."
-#endif
-
 #include <CommonCrypto/CommonDigest.h>
 #include <copyfile.h>
 #include <removefile.h>
@@ -20,6 +16,7 @@
 #include <mach/mach_vm.h>
 #include <mach/thread_status.h>
 #include <os/log.h>
+#include <pthread/pthread_spis.h>
 #include <spawn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -173,13 +170,6 @@ static int load_into(pid_t pid, const char* dylib)
         return 1;
     }
 
-    void* dlopen_addr = dlsym(RTLD_DEFAULT, "dlopen");
-    void* spawn_addr = dlsym(RTLD_DEFAULT, "pthread_create_from_mach_thread");
-    if (!dlopen_addr || !spawn_addr) {
-        fprintf(stderr, "millennium: cannot resolve dlopen / pthread_create_from_mach_thread\n");
-        return 1;
-    }
-
     mach_port_t task = MACH_PORT_NULL;
     kern_return_t kr = task_for_pid(mach_task_self(), pid, &task);
     if (kr != KERN_SUCCESS) {
@@ -213,7 +203,7 @@ static int load_into(pid_t pid, const char* dylib)
     thread_set_exception_ports(th, EXC_MASK_BAD_ACCESS | EXC_MASK_BAD_INSTRUCTION, exc,
                                EXCEPTION_DEFAULT | MACH_EXCEPTION_CODES, THREAD_FLAVOR);
 
-    kr = start_loader_thread(task, th, spawn_addr, dlopen_addr, path_region, (stack + 0x200000 - 0x1000) & ~0xFULL);
+    kr = start_loader_thread(task, th, (void*)pthread_create_from_mach_thread, (void*)dlopen, path_region, (stack + 0x200000 - 0x1000) & ~0xFULL);
     if (kr != KERN_SUCCESS) {
         fprintf(stderr, "millennium: thread_set_state failed: %s\n", mach_error_string(kr));
         goto done;
@@ -295,7 +285,6 @@ static int is_luavm(const char* name)
     return strncmp(name, "libmillennium_luavm", 19) == 0 || strncmp(name, "millennium.luavm", 16) == 0;
 }
 
-// Remove a file, symlink or directory tree.
 static void remove_tree(const char* path)
 {
     removefile(path, NULL, REMOVEFILE_RECURSIVE);
@@ -314,11 +303,7 @@ static int spawn(char* const argv[], int quiet)
     posix_spawn_file_actions_destroy(&actions);
     if (spawned != 0) return -1;
     int status;
-    pid_t waited;
-    do {
-        waited = waitpid(pid, &status, 0);
-    } while (waited < 0 && errno == EINTR);
-    return waited == pid && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return waitpid(pid, &status, 0) == pid && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
 // The payload file names: kPayload plus whichever luavm the build produced.
@@ -383,7 +368,7 @@ static void prune(const char* runtime, const char* keep)
     if (!d) return;
     struct dirent* e;
     while ((e = readdir(d))) {
-        int stale = (strncmp(e->d_name, "release-", 8) == 0 && (!keep || strcmp(e->d_name, keep) != 0)) ||
+        int stale = (strncmp(e->d_name, "release-", 8) == 0 && strcmp(e->d_name, keep) != 0) ||
                     strncmp(e->d_name, ".stage.", 7) == 0 || strncmp(e->d_name, ".current.", 9) == 0;
         if (!stale) continue;
         char path[PATH_MAX];
@@ -425,27 +410,19 @@ static int cmd_watch(void)
     return 0;
 }
 
-// Resolve the build directory: --from, else the directory this binary runs from.
-static int resolve_from(const char* from, char out[PATH_MAX])
+// The build directory: --from, else the directory this binary runs from.
+static void resolve_from(const char* from, char out[PATH_MAX])
 {
-    if (from) {
-        snprintf(out, PATH_MAX, "%s", from);
-        return 0;
-    }
-    char self[PATH_MAX], argv0[PATH_MAX];
-    uint32_t n = sizeof(argv0);
-    if (_NSGetExecutablePath(argv0, &n) != 0 || !realpath(argv0, self)) {
-        fprintf(stderr, "millennium: pass --from <build-dir>\n");
-        return -1;
-    }
-    snprintf(out, PATH_MAX, "%s", dirname(self));
-    return 0;
+    char exe[PATH_MAX], self[PATH_MAX];
+    uint32_t n = sizeof(exe);
+    if (!from && _NSGetExecutablePath(exe, &n) == 0 && realpath(exe, self)) from = dirname(self);
+    snprintf(out, PATH_MAX, "%s", from);
 }
 
 static int stage_runtime(const char* runtime, const char* from_arg)
 {
     char from[PATH_MAX];
-    if (resolve_from(from_arg, from) != 0) return 1;
+    resolve_from(from_arg, from);
 
     char list[16][NAME_MAX + 1];
     size_t n = collect_payload(from, list, 16);
@@ -459,7 +436,6 @@ static int stage_runtime(const char* runtime, const char* from_arg)
     if (access(release, F_OK) != 0) {
         char stage[PATH_MAX];
         snprintf(stage, sizeof(stage), "%s/.stage.%d", runtime, getpid());
-        remove_tree(stage);
         mkdir(stage, 0755);
         for (size_t i = 0; i < n; i++) {
             char src[PATH_MAX], dst[PATH_MAX];
@@ -496,7 +472,7 @@ static int cmd_status(void)
     if (read_current(runtime_dir(), target) == 0) {
         printf("runtime: %s\n", target);
     } else {
-        printf("runtime: not staged\n");
+        puts("runtime: not staged");
     }
     printf("steam:   %s\n", find_steam(NULL, 0) ? "running" : "not running");
     return 0;
@@ -565,16 +541,13 @@ static int cmd_uninstall(void)
     char cli[PATH_MAX], link[PATH_MAX];
     snprintf(cli, sizeof(cli), "%s/current/millennium", runtime);
     const ssize_t len = readlink(PATH_LINK, link, sizeof(link) - 1);
-    if (len >= 0 && (link[len] = '\0', strcmp(link, cli) == 0)) unlink(PATH_LINK);
+    if (len >= 0 && (link[len] = '\0', strcmp(link, cli) == 0) && unlink(PATH_LINK) != 0)
+        fprintf(stderr, "millennium: run `sudo rm %s` to remove the command\n", PATH_LINK);
     if (lock >= 0) {
-        char current[PATH_MAX];
-        snprintf(current, sizeof(current), "%s/current", runtime);
-        unlink(current);
-        prune(runtime, NULL);
-        rmdir(runtime);
+        remove_tree(runtime);
         close(lock);
     }
-    printf("millennium: removed staged runtime (plugins and config kept)\n");
+    puts("millennium: removed staged runtime (plugins and config kept)");
     return 0;
 }
 

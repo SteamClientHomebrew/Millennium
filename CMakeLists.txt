@@ -104,7 +104,9 @@ if(MILLENNIUM_BUILD_MAIN)
     endif()
 
     if(APPLE)
-        add_custom_target(macos_runtime DEPENDS Millennium hhx64 macos-child-hook macos-bootstrap millennium-cli ${MILLENNIUM_RTB_NAME})
+        set(macos_runtime_targets Millennium hhx64 macos-child-hook macos-bootstrap millennium-cli ${MILLENNIUM_RTB_NAME})
+        add_custom_target(macos_runtime DEPENDS ${macos_runtime_targets})
+        install(TARGETS ${macos_runtime_targets} DESTINATION . COMPONENT macos-runtime)
     endif()
 endif()
 

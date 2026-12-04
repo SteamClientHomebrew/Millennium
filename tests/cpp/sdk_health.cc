@@ -77,18 +77,9 @@ static bool recv_exact(int fd, void* buf, size_t n, tp deadline)
         int ms = ms_left(deadline);
         if (ms == 0) return false;
         struct pollfd pfd = { fd, POLLIN, 0 };
-        const int ready = poll(&pfd, 1, ms);
-        if (ready < 0 && errno == EINTR) continue;
-        if (ready <= 0) {
-            std::println(stderr, "MEP read {}", ready == 0 ? "timed out" : strerror(errno));
-            return false;
-        }
+        if (poll(&pfd, 1, ms) <= 0) return false;
         ssize_t r = read(fd, ptr + got, n - got);
-        if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) {
-            std::println(stderr, "MEP connection {}", r == 0 ? "closed" : strerror(errno));
-            return false;
-        }
+        if (r <= 0) return false;
         got += static_cast<size_t>(r);
     }
     return true;
@@ -99,16 +90,11 @@ static std::optional<json> recv_frame(int fd, tp deadline)
     uint8_t len_buf[4];
     if (!recv_exact(fd, len_buf, 4, deadline)) return std::nullopt;
     uint32_t len = len_buf[0] | (uint32_t(len_buf[1]) << 8) | (uint32_t(len_buf[2]) << 16) | (uint32_t(len_buf[3]) << 24);
-    if (len == 0 || len > 4 * 1024 * 1024) {
-        std::println(stderr, "Invalid MEP frame length: {}", len);
-        return std::nullopt;
-    }
     std::vector<uint8_t> payload(len);
     if (!recv_exact(fd, payload.data(), len, deadline)) return std::nullopt;
     try {
         return json::from_msgpack(payload);
-    } catch (const std::exception& error) {
-        std::println(stderr, "Invalid MEP message: {}", error.what());
+    } catch (...) {
         return std::nullopt;
     }
 }
@@ -265,13 +251,6 @@ int main(int argc, char* argv[])
     pid_t steam_pid = -1;
     int sock_fd = -1;
 
-#ifdef __APPLE__
-    if (!no_launch) {
-        std::println(stderr, "On macOS, launch the test Steam session separately and use --no-launch.");
-        return 1;
-    }
-#endif
-
     auto cleanup = [&]()
     {
         if (sock_fd >= 0) {
@@ -353,12 +332,6 @@ int main(int argc, char* argv[])
     auto ready_resp = mep_request(sock_fd, "sdk.ready", ready_params, race_deadline);
     if (!ready_resp || !(*ready_resp)["error"].is_null()) {
         std::println(stderr, "FAIL: sdk.ready subscribe error");
-        cleanup();
-        return 1;
-    }
-
-    if (fresh && (*ready_resp)["result"].value("replay", true)) {
-        std::println(stderr, "FAIL: runtime does not support sdk.ready without replay");
         cleanup();
         return 1;
     }

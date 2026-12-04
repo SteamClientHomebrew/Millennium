@@ -773,9 +773,7 @@ void register_mep_handlers(router& router, std::shared_ptr<plugin_loader> loader
     router.register_handler("sdk.ready", [](const request_t& req, const std::shared_ptr<client_context>& ctx)
     {
         if (!ctx) return response_t::err(req.id, "sdk.ready requires a live connection");
-        if (!req.params.is_null() && !req.params.is_object()) return response_t::err(req.id, "sdk.ready params must be an object");
-        if (req.params.contains("replay") && !req.params["replay"].is_boolean()) return response_t::err(req.id, "sdk.ready replay must be a boolean");
-        const bool replay = req.params.is_null() || req.params.value("replay", true);
+        const bool replay = !req.params.is_object() || req.params.value("replay", true);
 
         auto& bus = sdk_ready_bus::instance();
         const auto last = replay ? bus.get_last() : std::nullopt;
@@ -810,7 +808,6 @@ void register_mep_handlers(router& router, std::shared_ptr<plugin_loader> loader
 
         const json params = {
             { "subscription_id", sub_id                                                                                                                  },
-            { "replay",          replay                                                                                                                  },
             { "ready",           last ? json{ { "millennium_version", last->millennium_version }, { "sdk_version", last->sdk_version } } : json(nullptr) },
         };
         return response_t::ok(req.id, params);
