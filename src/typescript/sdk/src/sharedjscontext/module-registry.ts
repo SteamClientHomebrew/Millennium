@@ -1,5 +1,5 @@
 import { Logger } from './logger';
-import { CLASS_MAP_EXPORT_PREFIX, INTERNAL_EXPORT_PREFIX, registerExportedInternal } from './internals';
+import { CLASS_MAP_EXPORT_PREFIX, COMPAT_EXPORT_PREFIX, EXPORT_ALL_EXPORT_PREFIX, INTERNAL_EXPORT_PREFIX } from './export-prefixes';
 
 declare global {
 	interface Window {
@@ -185,10 +185,18 @@ async function initEsmModuleCache() {
 	}
 }
 
+const hookInternals: Record<string, any> = {};
+let hookExportsPresent = false;
+
+export const hookInternal = (name: string): any => hookInternals[name];
+
+export const hasHookExports = (): boolean => hookExportsPresent;
+
 function collectMillenniumExports() {
 	for (const namespace of modules.values()) {
 		for (const key of Object.keys(namespace)) {
-			if (key.startsWith(INTERNAL_EXPORT_PREFIX)) registerExportedInternal(key.slice(INTERNAL_EXPORT_PREFIX.length), namespace[key]);
+			if (key.startsWith(EXPORT_ALL_EXPORT_PREFIX)) hookExportsPresent = true;
+			if (key.startsWith(INTERNAL_EXPORT_PREFIX)) hookInternals[key.slice(INTERNAL_EXPORT_PREFIX.length)] = namespace[key];
 			else if (key.startsWith(CLASS_MAP_EXPORT_PREFIX)) millenniumClassMaps.push(namespace[key]);
 		}
 	}
@@ -201,14 +209,73 @@ if (window.webpackChunksteamui) {
 	collectMillenniumExports();
 }
 
+const naturalViews = new WeakMap<Module, Module>();
+
+function naturalView(m: Module): Module {
+	if (typeof m !== 'object' || m == null) return m;
+
+	let view = naturalViews.get(m);
+	if (view !== undefined) return view;
+
+	view = m;
+	for (const key in m) {
+		if (!key.startsWith(EXPORT_ALL_EXPORT_PREFIX)) continue;
+
+		const live: Module = {};
+		for (const name of Object.keys(m)) {
+			if (name.startsWith(EXPORT_ALL_EXPORT_PREFIX)) continue;
+			Object.defineProperty(live, name, {
+				enumerable: true,
+				get: () => {
+					try {
+						return m[name];
+					} catch {
+						return undefined;
+					}
+				},
+			});
+		}
+		view = live;
+		break;
+	}
+
+	naturalViews.set(m, view);
+	return view;
+}
+
+function extendedModules(): Module[] {
+	const extended: Module[] = [];
+	for (const m of modules.values()) {
+		if (naturalView(m) !== m) extended.push(m);
+	}
+	return extended;
+}
+
+export function forEachExport(visit: (value: any, name: string, moduleId: string) => void) {
+	for (const [id, m] of modules) {
+		if (typeof m !== 'object' || m == null) continue;
+		for (const name in m) {
+			if (name.startsWith(INTERNAL_EXPORT_PREFIX) || name.startsWith(CLASS_MAP_EXPORT_PREFIX) || name.startsWith(COMPAT_EXPORT_PREFIX)) continue;
+			try {
+				visit(m[name], name, id);
+			} catch {}
+		}
+	}
+}
+
 export const findModule = (filter: FilterFn) => {
 	for (const m of modules.values()) {
+		const view = naturalView(m);
 		if (m.default && filter(m.default)) return resolveModule(m.default);
-		if (filter(m)) return resolveModule(m);
+		if (filter(view)) return resolveModule(view);
 	}
 
 	for (const m of virtualModules()) {
 		if (filter(m.view)) return m.values;
+	}
+
+	for (const m of extendedModules()) {
+		if (filter(m)) return resolveModule(m);
 	}
 };
 
@@ -216,25 +283,34 @@ export const findModuleDetailsByExport = (
 	filter: ExportFilterFn,
 	minExports?: number,
 ): [module: Module | undefined, moduleExport: any, exportName: any, moduleID: string | undefined] => {
-	for (const [id, m] of modules) {
-		if (!m) continue;
-		for (const mod of [m.default, m]) {
+	const search = (id: string, m: Module, extended: boolean): ReturnType<typeof findModuleDetailsByExport> | undefined => {
+		const candidates = extended ? [m] : [m.default, naturalView(m)];
+		for (const mod of candidates) {
 			if (typeof mod !== 'object') continue;
 			if (minExports && Object.keys(mod).length < minExports) continue;
 			for (let exportName in mod) {
 				if (mod?.[exportName]) {
 					try {
-						const filterRes = filter(mod[exportName], exportName);
-						if (filterRes) {
-							return [mod, mod[exportName], exportName, id];
-						} else {
-							continue;
-						}
+						if (filter(mod[exportName], exportName)) return [mod, mod[exportName], exportName, id];
 					} catch {}
 				}
 			}
 		}
+		return undefined;
+	};
+
+	for (const [id, m] of modules) {
+		if (!m) continue;
+		const found = search(id, m, false);
+		if (found) return found;
 	}
+
+	for (const [id, m] of modules) {
+		if (!m || naturalView(m) === m) continue;
+		const found = search(id, m, true);
+		if (found) return found;
+	}
+
 	return [undefined, undefined, undefined, undefined];
 };
 
@@ -251,7 +327,7 @@ export const findModuleExport = (filter: ExportFilterFn, minExports?: number) =>
  */
 export const findModuleChild = (filter: FindFn) => {
 	for (const m of modules.values()) {
-		for (const mod of [m.default, m]) {
+		for (const mod of [m.default, naturalView(m)]) {
 			const filterRes = filter(mod);
 			if (filterRes) {
 				return filterRes;
@@ -265,6 +341,11 @@ export const findModuleChild = (filter: FindFn) => {
 		const filterRes = filter(m.view);
 		if (filterRes) return filterRes;
 	}
+
+	for (const m of extendedModules()) {
+		const filterRes = filter(m);
+		if (filterRes) return filterRes;
+	}
 };
 
 /**
@@ -274,8 +355,9 @@ export const findAllModules = (filter: FilterFn) => {
 	const out = [];
 
 	for (const m of modules.values()) {
+		const view = naturalView(m);
 		if (m.default && filter(m.default)) out.push(resolveModule(m.default));
-		if (filter(m)) out.push(resolveModule(m));
+		if (filter(view)) out.push(resolveModule(view));
 	}
 
 	for (const m of virtualModules()) {
@@ -289,8 +371,9 @@ export const createModuleMapping = (filter: FilterFn) => {
 	const mapping = new Map<ModuleID, Module>();
 
 	for (const [id, m] of modules) {
+		const view = naturalView(m);
 		if (m.default && filter(m.default)) mapping.set(id, resolveModule(m.default));
-		if (filter(m)) mapping.set(id, resolveModule(m));
+		if (filter(view)) mapping.set(id, resolveModule(view));
 	}
 
 	return mapping;
@@ -298,8 +381,15 @@ export const createModuleMapping = (filter: FilterFn) => {
 
 export const CommonUIModule = findModule((m: Module) => {
 	if (typeof m !== 'object') return false;
+	if (Object.keys(m).length <= 60) return false;
+
+	let hasContext = false;
+	let hasDialogButton = false;
 	for (let prop in m) {
-		if (m[prop]?.contextType?._currentValue && Object.keys(m).length > 60) return true;
+		const value = m[prop];
+		if (value?.contextType?._currentValue) hasContext = true;
+		else if (!hasDialogButton && sourceOf(value?.render).includes('"DialogButton","_DialogLayout"')) hasDialogButton = true;
+		if (hasContext && hasDialogButton) return true;
 	}
 	return false;
 });
