@@ -22,6 +22,9 @@ if(MILLENNIUM_BUILD_MAIN)
     if(APPLE)
         add_test(NAME macos_runtime_update
             COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/macos/runtime_update.sh"
+                    "$<TARGET_FILE_DIR:Millennium>" "${CMAKE_C_COMPILER}" ${CMAKE_OSX_ARCHITECTURES})
+        add_test(NAME macos_install_failures
+            COMMAND /bin/bash "${CMAKE_CURRENT_SOURCE_DIR}/macos/runtime_install.sh"
                     "$<TARGET_FILE_DIR:Millennium>")
     endif()
 endif()

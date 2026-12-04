@@ -201,8 +201,8 @@ install_millennium() {
         is_macos && log "[DRY RUN] Would run ${extract_path}/millennium install" \
                  || log "[DRY RUN] Would copy files from ${extract_path} to /"
     elif is_macos; then
+        "${extract_path}/millennium" install --from "${extract_path}" || return 1
         link_command
-        "${extract_path}/millennium" install --from "${extract_path}"
     else
         sudo cp -r "${extract_path}"/* / || true
     fi
@@ -283,7 +283,6 @@ main() {
         log "(1/2) Downloading and unpacking artifact from run ${RUN_ID}..."
         fetch_artifact_from_run "${RUN_ID}" "${extract_path}" || exit 1
         log "(2/2) Installing millennium..."
-        install_millennium "${extract_path}"
     else
         release_info=$(fetch_release_info)
         tag="${release_info%%:*}"
@@ -318,7 +317,11 @@ main() {
         log "(3/4) Unpacking millennium-v${tag}-${target}.tar.gz..."
         extract_package "${tar_file}" "${extract_path}"
         log "(4/4) Installing millennium..."
-        install_millennium "${extract_path}"
+    fi
+
+    if ! install_millennium "${extract_path}"; then
+        cleanup "${install_dir}"
+        return 1
     fi
 
     if ! is_macos; then

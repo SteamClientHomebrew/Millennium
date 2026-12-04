@@ -1,31 +1,88 @@
 #!/bin/bash
-# `millennium setup` stages the built runtime into a content-hashed release and
-# points `current` at it, under a redirected HOME.
 set -eu
 
 build=$1
+cc=("$2")
+shift 2
+for arch in "$@"; do
+    cc+=(-arch "$arch")
+done
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+work=$(cd "$work" && pwd -P)
+steam_pid=
+trap 'if [ -n "$steam_pid" ]; then kill "$steam_pid" 2>/dev/null || true; wait "$steam_pid" || true; fi; rm -rf "$work"' EXIT
 export HOME="$work"
 runtime="$work/Library/Application Support/Millennium/runtime"
 cur="$runtime/current"
 
-"$build/millennium" setup --from "$build"
-test -L "$cur"
-test -x "$cur/millennium"
-test -f "$cur/libmillennium.dylib"
-test -f "$cur/libmillennium_bootstrap.dylib"
-test -f "$cur/libmillennium_child_hook.dylib"
-test -f "$cur/libmillennium_hhx64.dylib"
+payload="$work/payload"
+steam="$work/Steam.AppBundle/Steam/Contents/MacOS/steam_osx"
+helper="$work/Helper"
+mkdir -p "$payload" "${steam%/*}"
+cp "$build"/millennium "$build"/libmillennium_bootstrap.dylib "$build"/libmillennium_child_hook.dylib "$build"/libmillennium_luavm_* "$payload/"
+"${cc[@]}" -o "$steam" "$(dirname "$0")/runtime_fixture.c"
+cp "$steam" "$helper"
+build_payload() {
+    "${cc[@]}" -dynamiclib -x c -o "$payload/libmillennium.dylib" - <<EOF
+int StartMillennium(void) { return $1; }
+int StopMillennium(void) { return 0; }
+EOF
+    cp "$payload/libmillennium.dylib" "$payload/libmillennium_hhx64.dylib"
+}
+
+build_payload 1
+/usr/bin/xattr -w com.apple.quarantine '0081;00000000;MillenniumTest;' "$payload/libmillennium.dylib"
+"$build/millennium" setup --from "$payload"
+if /usr/bin/xattr -p com.apple.quarantine "$cur/libmillennium.dylib" 2>/dev/null; then
+    exit 1
+fi
 "$cur"/libmillennium_luavm_* --version
 
-# Re-staging the same build is idempotent: same release, nothing new.
 before=$(readlink "$cur")
-"$build/millennium" setup --from "$build"
+"$build/millennium" setup --from "$payload"
 test "$(readlink "$cur")" = "$before"
 test "$(ls -d "$runtime"/release-* | wc -l)" -eq 1
 
-# uninstall removes the staged runtime.
-"$build/millennium" uninstall
-test ! -e "$cur"
-test ! -e "$runtime"
+mkfifo "$work/requests" "$work/replies"
+exec 3<>"$work/requests" 4<>"$work/replies"
+"$steam" "$cur/libmillennium_bootstrap.dylib" "$helper" <&3 >&4 &
+steam_pid=$!
+read -r -t 10 reply <&4
+test "$reply" = ready
+
+helper_release() {
+    printf '\n' >&3
+    read -r -t 10 reply <&4
+    test "$reply" = "$runtime/$before/libmillennium_hhx64.dylib"
+}
+helper_release
+
+build_payload 2
+"$build/millennium" setup --from "$payload"
+after=$(readlink "$cur")
+test "$after" != "$before"
+helper_release
+
+cli_src="$(dirname "$0")/../../src/bootstrap/macos/cli"
+"${cc[@]}" "$cli_src/millennium.c" -x c - -o "$work/watcher" <<'EOF'
+#include <sys/types.h>
+void watch_app_lifecycle(const char* bundle_id, void (*on_launch)(pid_t), void (*on_exit)(void))
+{
+    on_exit();
+}
+int write_agent_plist(const char* path, const char* label, const char* program)
+{
+    return -1;
+}
+EOF
+"$work/watcher" watch
+helper_release
+
+printf 'q\n' >&3
+wait "$steam_pid"
+steam_pid=
+if "$build/millennium" status | grep -Fxq 'steam:   not running'; then
+    "$work/watcher" watch
+    test ! -e "$runtime/$before"
+    test "$(readlink "$cur")" = "$after"
+fi

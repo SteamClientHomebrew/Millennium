@@ -68,6 +68,16 @@ static const char* runtime_dir(void)
     return dir;
 }
 
+static int lock_runtime(const char* runtime, int create)
+{
+    char path[PATH_MAX];
+    snprintf(path, sizeof(path), "%s", runtime);
+    // Uninstall removes runtime, so lock its parent.
+    char* data_dir = dirname(path);
+    if (create) mkpath_np(data_dir, 0755);
+    return open(data_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_EXLOCK);
+}
+
 // Match steam_osx by its executable path. /Applications/Steam.app shares the
 // bundle id and executable name but is only the launcher, and a CEF helper may
 // carry the path in its arguments.
@@ -251,9 +261,8 @@ static int cmd_load(void)
         return 1;
     }
     drop_debug_marker(steam_path);
-    printf("millennium: loading into steam_osx (pid %d)\n", pid);
     if (load_into(pid, boot) != 0) return 1;
-    printf("millennium: loaded\n");
+    printf("millennium: load requested for Steam (pid %d)\n", pid);
     return 0;
 }
 
@@ -267,22 +276,10 @@ static void on_steam_launch(pid_t pid)
     if (!is_steam_main(pid, steam_path, sizeof(steam_path))) return;
     drop_debug_marker(steam_path);
     if (load_into(pid, g_boot) == 0) {
-        os_log(log, "loaded into steam_osx (pid %d)", pid);
+        os_log(log, "requested load into steam_osx (pid %d)", pid);
     } else {
         os_log_error(log, "could not load into steam_osx (pid %d)", pid);
     }
-}
-
-// Sleeps until Steam launches; NSWorkspace wakes it, so there is no polling.
-static int cmd_watch(void)
-{
-    if (!bootstrap_path(g_boot, sizeof(g_boot))) {
-        fprintf(stderr, "millennium: no staged runtime — run `millennium setup` first\n");
-        return 1;
-    }
-    printf("millennium: watching for Steam — open it normally and it loads\n");
-    watch_app_launches(STEAM_BUNDLE_ID, on_steam_launch);
-    return 0;
 }
 
 static const char* kPayload[] = {
@@ -304,19 +301,24 @@ static void remove_tree(const char* path)
     removefile(path, NULL, REMOVEFILE_RECURSIVE);
 }
 
-// Run argv to completion. quiet drops its stderr, for calls whose failure is expected.
 static int spawn(char* const argv[], int quiet)
 {
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
-    if (quiet) posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+    if (quiet) {
+        posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+        posix_spawn_file_actions_adddup2(&actions, STDOUT_FILENO, STDERR_FILENO);
+    }
     pid_t pid;
     const int spawned = posix_spawnp(&pid, argv[0], &actions, NULL, argv, *_NSGetEnviron());
     posix_spawn_file_actions_destroy(&actions);
     if (spawned != 0) return -1;
     int status;
-    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    return status;
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    return waited == pid && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
 // The payload file names: kPayload plus whichever luavm the build produced.
@@ -363,24 +365,25 @@ static int payload_hash(const char* from, char list[][NAME_MAX + 1], size_t n, c
     return 0;
 }
 
-static void point_current(const char* runtime, const char* release_name)
+static int point_current(const char* runtime, const char* release_name)
 {
     char tmp[PATH_MAX], cur[PATH_MAX];
     snprintf(tmp, sizeof(tmp), "%s/.current.%d", runtime, getpid());
     snprintf(cur, sizeof(cur), "%s/current", runtime);
     unlink(tmp);
-    symlink(release_name, tmp);  // relative, so the tree can be moved
-    rename(tmp, cur);
+    if (symlink(release_name, tmp) == 0 && rename(tmp, cur) == 0) return 0;
+    perror("millennium: could not switch current release");
+    unlink(tmp);
+    return -1;
 }
 
-// Drop every release but the current one, and any staging left by a crash.
 static void prune(const char* runtime, const char* keep)
 {
     DIR* d = opendir(runtime);
     if (!d) return;
     struct dirent* e;
     while ((e = readdir(d))) {
-        int stale = (strncmp(e->d_name, "release-", 8) == 0 && strcmp(e->d_name, keep) != 0) ||
+        int stale = (strncmp(e->d_name, "release-", 8) == 0 && (!keep || strcmp(e->d_name, keep) != 0)) ||
                     strncmp(e->d_name, ".stage.", 7) == 0 || strncmp(e->d_name, ".current.", 9) == 0;
         if (!stale) continue;
         char path[PATH_MAX];
@@ -388,6 +391,38 @@ static void prune(const char* runtime, const char* keep)
         remove_tree(path);
     }
     closedir(d);
+}
+
+static int read_current(const char* runtime, char target[PATH_MAX])
+{
+    char link[PATH_MAX];
+    snprintf(link, sizeof(link), "%s/current", runtime);
+    const ssize_t len = readlink(link, target, PATH_MAX - 1);
+    if (len <= 0) return -1;
+    target[len] = '\0';
+    return 0;
+}
+
+static void on_steam_exit(void)
+{
+    const char* runtime = runtime_dir();
+    const int lock = lock_runtime(runtime, 0);
+    if (lock < 0) return;
+
+    char current[PATH_MAX];
+    if (!find_steam(NULL, 0) && read_current(runtime, current) == 0) prune(runtime, current);
+    close(lock);
+}
+
+static int cmd_watch(void)
+{
+    if (!bootstrap_path(g_boot, sizeof(g_boot))) {
+        fprintf(stderr, "millennium: no staged runtime — run `millennium setup` first\n");
+        return 1;
+    }
+    puts("millennium: watching Steam");
+    watch_app_lifecycle(STEAM_BUNDLE_ID, on_steam_launch, on_steam_exit);
+    return 0;
 }
 
 // Resolve the build directory: --from, else the directory this binary runs from.
@@ -407,7 +442,7 @@ static int resolve_from(const char* from, char out[PATH_MAX])
     return 0;
 }
 
-static int cmd_setup(const char* from_arg)
+static int stage_runtime(const char* runtime, const char* from_arg)
 {
     char from[PATH_MAX];
     if (resolve_from(from_arg, from) != 0) return 1;
@@ -417,13 +452,11 @@ static int cmd_setup(const char* from_arg)
     char hash[17] = { 0 };
     if (payload_hash(from, list, n, hash) != 0) return 1;
 
-    const char* runtime = runtime_dir();
     char release_name[32], release[PATH_MAX];
     snprintf(release_name, sizeof(release_name), "release-%s", hash);
     snprintf(release, sizeof(release), "%s/%s", runtime, release_name);
 
     if (access(release, F_OK) != 0) {
-        mkpath_np(runtime, 0755);
         char stage[PATH_MAX];
         snprintf(stage, sizeof(stage), "%s/.stage.%d", runtime, getpid());
         remove_tree(stage);
@@ -438,28 +471,29 @@ static int cmd_setup(const char* from_arg)
                 return 1;
             }
         }
-        char cli[PATH_MAX];
-        snprintf(cli, sizeof(cli), "%s/millennium", stage);
-        chmod(cli, 0755);
+        if (spawn((char*[]){ "xattr", "-dr", "com.apple.quarantine", stage, NULL }, 0) != 0) {
+            fprintf(stderr, "millennium: could not clear quarantine\n");
+            remove_tree(stage);
+            return 1;
+        }
         if (rename(stage, release) != 0) {
+            perror("millennium: could not stage the release");
             remove_tree(stage);
             return 1;
         }
     }
 
-    point_current(runtime, release_name);
-    prune(runtime, release_name);
+    if (point_current(runtime, release_name) != 0) return 1;
+    // Replacement Helpers inherit the running release's paths.
+    if (!find_steam(NULL, 0)) prune(runtime, release_name);
     printf("millennium: staged %s\n", release_name);
     return 0;
 }
 
 static int cmd_status(void)
 {
-    char cur[PATH_MAX], target[PATH_MAX];
-    snprintf(cur, sizeof(cur), "%s/current", runtime_dir());
-    ssize_t len = readlink(cur, target, sizeof(target) - 1);
-    if (len > 0) {
-        target[len] = '\0';
+    char target[PATH_MAX];
+    if (read_current(runtime_dir(), target) == 0) {
         printf("runtime: %s\n", target);
     } else {
         printf("runtime: not staged\n");
@@ -473,67 +507,73 @@ static void agent_plist_path(char* out, size_t size)
     snprintf(out, size, "%s/Library/LaunchAgents/%s.plist", getenv("HOME"), AGENT_LABEL);
 }
 
-static int cmd_install(const char* from)
+static int register_agent(const char* runtime)
 {
-    if (cmd_setup(from) != 0) return 1;
-    const char* runtime = runtime_dir();
-    char cli[PATH_MAX];
-    snprintf(cli, sizeof(cli), "%s/current/millennium", runtime);
+    char domain[16], service[64];
+    snprintf(domain, sizeof(domain), "gui/%u", (unsigned)getuid());
+    snprintf(service, sizeof(service), "%s/%s", domain, AGENT_LABEL);
+    if (spawn((char*[]){ "launchctl", "print", service, NULL }, 1) == 0) return 0;
 
-    spawn((char*[]){ "xattr", "-dr", "com.apple.quarantine", (char*)runtime, NULL }, 0);
-
-    char ents[PATH_MAX];
-    snprintf(ents, sizeof(ents), "%s/.entitlements.plist", runtime);
-    write_debugger_entitlements(ents);
-    spawn((char*[]){ "codesign", "-f", "-s", "-", "--entitlements", ents, cli, NULL }, 0);
-    unlink(ents);
-
-    char linked[PATH_MAX];
-    const ssize_t len = readlink(PATH_LINK, linked, sizeof(linked) - 1);
-    if (len < 0 || (linked[len] = '\0', strcmp(linked, cli) != 0)) {
-        unlink(PATH_LINK);
-        if (symlink(cli, PATH_LINK) != 0) {
-            fprintf(stderr, "millennium: could not link %s; invoke %s by path\n", PATH_LINK, cli);
-        }
-    }
-
-    char agents[PATH_MAX], plist[PATH_MAX], uid[16];
+    char agents[PATH_MAX], plist[PATH_MAX], cli[PATH_MAX];
     snprintf(agents, sizeof(agents), "%s/Library/LaunchAgents", getenv("HOME"));
     mkpath_np(agents, 0755);
     agent_plist_path(plist, sizeof(plist));
-    snprintf(uid, sizeof(uid), "gui/%u", (unsigned)getuid());
-    write_agent_plist(plist, AGENT_LABEL, cli);
-    spawn((char*[]){ "launchctl", "bootout", uid, plist, NULL }, 1);
-    spawn((char*[]){ "launchctl", "bootstrap", uid, plist, NULL }, 0);
-
-    printf("millennium: installed — open Steam and it loads automatically\n");
+    snprintf(cli, sizeof(cli), "%s/current/millennium", runtime);
+    if (write_agent_plist(plist, AGENT_LABEL, cli) != 0) {
+        fprintf(stderr, "millennium: could not write the LaunchAgent\n");
+        return 1;
+    }
+    if (spawn((char*[]){ "launchctl", "bootstrap", domain, plist, NULL }, 0) != 0) {
+        fprintf(stderr, "millennium: could not register the LaunchAgent\n");
+        unlink(plist);
+        return 1;
+    }
     return 0;
+}
+
+static int setup_or_install(const char* from, int install)
+{
+    const char* runtime = runtime_dir();
+    const int lock = lock_runtime(runtime, 1);
+    if (lock < 0) {
+        perror("millennium: could not lock the data directory");
+        return 1;
+    }
+
+    mkpath_np(runtime, 0755);
+    int result = stage_runtime(runtime, from);
+    if (result == 0 && install) result = register_agent(runtime);
+    close(lock);
+    if (result == 0 && install) puts("millennium: installed");
+    return result;
 }
 
 static int cmd_uninstall(void)
 {
+    const char* runtime = runtime_dir();
+    const int lock = lock_runtime(runtime, 0);
+    if (lock < 0 && errno != ENOENT) {
+        perror("millennium: could not lock the data directory");
+        return 1;
+    }
     char plist[PATH_MAX], uid[16];
     agent_plist_path(plist, sizeof(plist));
     snprintf(uid, sizeof(uid), "gui/%u", (unsigned)getuid());
     spawn((char*[]){ "launchctl", "bootout", uid, plist, NULL }, 1);
     unlink(plist);
-    unlink(PATH_LINK);
 
-    const char* runtime = runtime_dir();
-    DIR* d = opendir(runtime);
-    if (d) {
-        struct dirent* e;
-        while ((e = readdir(d))) {
-            if (strncmp(e->d_name, "release-", 8) == 0 || strncmp(e->d_name, ".stage.", 7) == 0 ||
-                strncmp(e->d_name, ".current.", 9) == 0 || strcmp(e->d_name, "current") == 0) {
-                char p[PATH_MAX];
-                snprintf(p, sizeof(p), "%s/%s", runtime, e->d_name);
-                remove_tree(p);
-            }
-        }
-        closedir(d);
+    char cli[PATH_MAX], link[PATH_MAX];
+    snprintf(cli, sizeof(cli), "%s/current/millennium", runtime);
+    const ssize_t len = readlink(PATH_LINK, link, sizeof(link) - 1);
+    if (len >= 0 && (link[len] = '\0', strcmp(link, cli) == 0)) unlink(PATH_LINK);
+    if (lock >= 0) {
+        char current[PATH_MAX];
+        snprintf(current, sizeof(current), "%s/current", runtime);
+        unlink(current);
+        prune(runtime, NULL);
+        rmdir(runtime);
+        close(lock);
     }
-    rmdir(runtime);  // only if empty; plugins and config live elsewhere
     printf("millennium: removed staged runtime (plugins and config kept)\n");
     return 0;
 }
@@ -542,10 +582,10 @@ static int usage(void)
 {
     fprintf(stderr,
             "usage: millennium <command>\n"
-            "  install [--from DIR] setup + self-sign + autostart on every Steam launch\n"
-            "  setup [--from DIR]   stage the built runtime only\n"
-            "  load                 load Millennium into the running Steam\n"
-            "  watch                load on every Steam launch (sleeps until Steam starts)\n"
+            "  install [--from DIR] stage the runtime and register autostart\n"
+            "  setup [--from DIR]   stage the runtime\n"
+            "  load                 request a load into Steam\n"
+            "  watch                watch Steam launches and exits\n"
             "  status               show runtime + Steam state\n"
             "  uninstall            remove the staged runtime + autostart\n");
     return 2;
@@ -558,7 +598,7 @@ int main(int argc, char** argv)
     const char* cmd = argv[1];
     if (strcmp(cmd, "install") == 0 || strcmp(cmd, "setup") == 0) {
         const char* from = (argc >= 4 && strcmp(argv[2], "--from") == 0) ? argv[3] : NULL;
-        return cmd[0] == 'i' ? cmd_install(from) : cmd_setup(from);
+        return setup_or_install(from, cmd[0] == 'i');
     }
     if (strcmp(cmd, "load") == 0) return cmd_load();
     if (strcmp(cmd, "watch") == 0) return cmd_watch();
