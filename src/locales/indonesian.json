@@ -256,7 +256,7 @@
     "themeInstallerDescription": "Pasang tema pengguna menggunakan ID. ID dapat ditemukan setelah memilih tema di",
     "quickCssEditorTitle": "Editor CSS cepat",
     "updateCompletePendingRestart": "Menunggu mulai ulang",
-    "millenniumUpdateMacOS": "Pembaruan Millennium otomatis belum tersedia di macOS.\n\nBuild ulang cabang saat ini, pasang ulang dengan `./scripts/install_macos.sh --repair`, lalu mulai ulang Steam untuk menyelesaikan pembaruan ke {0}.",
+    "millenniumUpdateMacOS": "Pembaruan Millennium otomatis belum tersedia di macOS.\n\nBuild ulang cabang saat ini, pasang ulang dengan `millennium setup`, lalu mulai ulang Steam untuk menyelesaikan pembaruan ke {0}.",
     "millenniumUpdateLinux": "Untuk memperbarui Millennium ke {0}, jalankan perintah berikut di terminal:\n\n`{1}`",
     "legacyPluginModalTitle": "Peringatan kompatibilitas plugin",
     "legacyPluginModalBody": "Perhatian! Plugin berikut dibuat untuk versi Millennium yang lebih lama dan tidak lagi berfungsi. Kabar baiknya, pembaruan mungkin sudah tersedia!",
