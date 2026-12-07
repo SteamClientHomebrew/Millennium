@@ -87,6 +87,8 @@ pub fn pack(
             .map(|b| b.entry.clone())
             .unwrap_or_default(),
         source_commit: source_commit.unwrap_or_default().to_string(),
+        requires: cfg.plugin.requires.clone(),
+        dependencies: cfg.plugin.dependencies.clone(),
     };
     let metadata_blob = rmp_serde::to_vec_named(&metadata)
         .map_err(|e| anyhow::anyhow!("msgpack serialization failed: {}", e))?;

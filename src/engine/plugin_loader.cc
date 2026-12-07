@@ -342,6 +342,11 @@ std::string plugin_loader::cdp_generate_shim_module()
     std::vector<std::string> script_list;
     std::vector<plugin_manager::plugin_t> plugins = m_plugin_manager->get_all_plugins();
 
+    /** Inject frontends in dependency order. Only this local list is sorted; the
+     *  enumeration order seen by the settings UI stays untouched. */
+    m_plugin_manager->sort_by_dependencies(plugins);
+    m_plugin_manager->remove_unrunnable(plugins);
+
     /** Add the builtin Millennium plugin first so it starts loading before all others */
     script_list.push_back(std::format("{}{}/millennium-frontend.js", m_network_hook_ctl->get_ftp_url(), GetScrambledApiPathToken()));
 
@@ -1119,15 +1124,50 @@ void plugin_loader::set_plugins_enabled(const std::vector<std::pair<std::string,
     bool should_start_backends = false;
     std::vector<std::string> plugins_to_disable;
 
-    for (const auto& [name, enabled] : plugins) {
-        m_plugin_manager->set_plugin_enabled(name.c_str(), enabled);
-        logger.log("requested to {} plugin [{}]", enabled ? "enable" : "disable", name);
+    std::vector<std::string> pending_enables;
 
+    for (const auto& [name, enabled] : plugins) {
         if (enabled) {
-            should_start_backends = true;
-        } else {
-            plugins_to_disable.push_back(name);
+            pending_enables.push_back(name);
+            continue;
         }
+
+        m_plugin_manager->set_plugin_enabled(name.c_str(), false);
+        logger.log("requested to disable plugin [{}]", name);
+        plugins_to_disable.push_back(name);
+
+        /** plugins that require this one can't run without it, so they go down with it.
+            the UI asks the user first; this keeps the config honest either way. */
+        for (const auto& dependent : m_plugin_manager->get_enabled_dependents(name)) {
+            logger.warn("disabling plugin '{}' because it requires '{}'", dependent, name);
+            m_plugin_manager->set_plugin_enabled(dependent.c_str(), false);
+            plugins_to_disable.push_back(dependent);
+        }
+    }
+
+    /** a plugin that declares "requires" can't run without them, so it is only enabled once they are.
+        repeating until nothing changes lets a plugin and its requirement be enabled in one batch,
+        whatever order they were requested in. the UI blocks the rest too; this covers a hand-edited config. */
+    for (bool progressed = true; progressed && !pending_enables.empty();) {
+        progressed = false;
+
+        for (auto it = pending_enables.begin(); it != pending_enables.end();) {
+            if (!m_plugin_manager->get_unmet_requirements(*it).empty()) {
+                ++it;
+                continue;
+            }
+
+            m_plugin_manager->set_plugin_enabled(it->c_str(), true);
+            logger.log("requested to enable plugin [{}]", *it);
+            should_start_backends = true;
+            it = pending_enables.erase(it);
+            progressed = true;
+        }
+    }
+
+    for (const auto& name : pending_enables) {
+        logger.warn("refusing to enable plugin '{}': it requires {}", name, join_strings(m_plugin_manager->get_unmet_requirements(name), ", "));
+        m_plugin_manager->set_plugin_enabled(name.c_str(), false);
     }
 
     /** destroy all plugins that need to be disabled */
@@ -1152,16 +1192,18 @@ void plugin_loader::set_plugins_enabled(const std::vector<std::pair<std::string,
         }
         this->log_enabled_plugins();
 
-        for (const auto& [name, enabled] : plugins) {
-            if (!enabled) continue;
-            if (m_backend_manager->is_any_backend_running(name)) continue;
+        /** walk the refreshed snapshot instead of the request list, so a batch of
+            newly enabled plugins spawns in dependency order rather than request order */
+        for (auto& plugin : *m_enabledPluginsPtr) {
+            const bool just_enabled = std::any_of(plugins.begin(), plugins.end(), [&](const auto& request)
+            {
+                return request.second && request.first == plugin.plugin_name;
+            });
 
-            for (auto& plugin : *m_enabledPluginsPtr) {
-                if (plugin.plugin_name == name) {
-                    m_backend_manager->spawn_plugin(plugin);
-                    break;
-                }
-            }
+            if (!just_enabled) continue;
+            if (m_backend_manager->is_any_backend_running(plugin.plugin_name)) continue;
+
+            m_backend_manager->spawn_plugin(plugin);
         }
     }
 

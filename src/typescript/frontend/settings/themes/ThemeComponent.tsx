@@ -28,10 +28,11 @@
  * SOFTWARE.
  */
 
-import { DialogButton, Field, IconsModule, joinClassNames, Menu, MenuItem, pluginSelf, showContextMenu } from '@steambrew/sdk';
-import { ThemeItem } from '../../types';
+import { ConfirmModal, DialogButton, Field, IconsModule, joinClassNames, Menu, MenuItem, pluginSelf, showContextMenu, showModal } from '@steambrew/sdk';
+import { Theme, ThemeItem } from '../../types';
 import { DesktopTooltip, Separator } from '../../components/SteamComponents';
 import { Utils } from '../../utils';
+import { GetUnmetRequirements } from '../../utils/dependencies';
 import { formatString, locale } from '../../utils/localization-manager';
 import { SiKofi } from 'react-icons/si';
 import { Component } from 'react';
@@ -58,9 +59,34 @@ export enum UIReloadProps {
 	Prompt,
 }
 
-export const ChangeActiveTheme = async (themeName: string, reloadProps: UIReloadProps) => {
+/** Plugins a theme declares in "requires" that aren't installed, enabled and in range. */
+const GetUnmetThemeRequirements = async (theme?: Theme): Promise<string[]> => {
+	if (!Array.isArray(theme?.requires) || !theme.requires.length) return [];
+
+	return GetUnmetRequirements(theme.requires, await backend.plugins.getPlugins());
+};
+
+export const ChangeActiveTheme = async (themeName: string, reloadProps: UIReloadProps, theme?: Theme) => {
 	if (!themeName || typeof themeName !== 'string') {
 		console.error('ChangeActiveTheme called with invalid theme name:', themeName);
+		return false;
+	}
+
+	/** a theme that requires plugins can't be applied until they are there, the same way
+	    a plugin that requires others can't be enabled */
+	const unmetRequirements = await GetUnmetThemeRequirements(theme);
+
+	if (unmetRequirements.length) {
+		showModal(
+			<ConfirmModal
+				strTitle={locale.themeRequirementsTitle}
+				strDescription={formatString(locale.themeRequirementsBody, theme?.name ?? themeName, unmetRequirements.join(', '))}
+				strOKButtonText={locale.strNeverMind}
+				bAlertDialog={true}
+			/>,
+			pluginSelf.mainWindow,
+			{ bNeverPopOut: false },
+		);
 		return false;
 	}
 
