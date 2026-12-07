@@ -32,7 +32,7 @@
   ...
 }:
 let
-  version = "3.6.3";
+  version = "3.7.0-beta.2";
 
   tsPackages = [
     "src/typescript/ttc"

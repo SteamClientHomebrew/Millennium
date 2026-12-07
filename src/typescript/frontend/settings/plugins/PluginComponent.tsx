@@ -97,10 +97,7 @@ export class RenderPluginComponent extends Component<PluginComponentProps, Rende
 			try {
 				const configData = await backend.config.plugins.getAll(plugin.data.name);
 				if (configData && Object.keys(configData).length > 0) {
-					const shouldDelete = await Utils.ShowMessageBox(
-						formatString(locale.pluginDeleteConfigPrompt ?? 'Do you want to delete saved settings for {0}?', plugin.data.common_name ?? ''),
-						locale.strHeadsUp,
-					);
+					const shouldDelete = await Utils.ShowMessageBox(formatString(locale.pluginDeleteConfigPrompt, plugin.data.common_name ?? ''), locale.strHeadsUp);
 					if (shouldDelete) {
 						await backend.config.plugins.removeAll(plugin.data.name);
 					}
@@ -125,7 +122,7 @@ export class RenderPluginComponent extends Component<PluginComponentProps, Rende
 		const reason = !plugin.enabled ? locale.pluginIsNotEnabled : locale.pluginIsNotConfigurable;
 
 		const millenniumPluginConfigMenuItem = () => (
-			<DesktopTooltip toolTipContent={reason} direction="left">
+			<DesktopTooltip toolTipContent={reason} direction="left" bDisabled={isPluginConfigurable}>
 				<MenuItem onSelected={this.openPluginSettings.bind(this)} disabled={!isPluginConfigurable}>
 					{locale.strConfigure}
 				</MenuItem>
@@ -133,7 +130,7 @@ export class RenderPluginComponent extends Component<PluginComponentProps, Rende
 		);
 
 		const chromeExtensionConfigMenuItem = () => (
-			<DesktopTooltip toolTipContent={reason} direction="left">
+			<DesktopTooltip toolTipContent={reason} direction="left" bDisabled={plugin.enabled}>
 				<MenuItem onSelected={this.openPluginSettings.bind(this)}>{locale.strConfigure}</MenuItem>
 			</DesktopTooltip>
 		);
