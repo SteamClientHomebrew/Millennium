@@ -27,6 +27,85 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
  * SOFTWARE.
  */
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+const KEYFRAMES_AT_RULES: [&str; 2] = ["@keyframes", "@-webkit-keyframes"];
+
+fn collect_keyframe_names(css: &str, into: &mut HashSet<String>) {
+    for at_rule in KEYFRAMES_AT_RULES {
+        for (start, _) in css.match_indices(at_rule) {
+            let rest = &css[start + at_rule.len()..];
+            let trimmed = rest.trim_start();
+            if trimmed.len() == rest.len() {
+                continue;
+            }
+            let end = trimmed
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+                .unwrap_or(trimmed.len());
+            if end > 0 {
+                into.insert(trimmed[..end].to_string());
+            }
+        }
+    }
+}
+
+fn css_directory_for(script: &Path) -> Option<PathBuf> {
+    script
+        .ancestors()
+        .skip(1)
+        .take(3)
+        .map(|dir| dir.join("css"))
+        .find(|candidate| candidate.is_dir())
+}
+
+fn read_keyframe_names(css_dir: &Path) -> HashSet<String> {
+    let mut names = HashSet::new();
+    let mut pending = vec![css_dir.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("css") {
+                if let Ok(css) = std::fs::read_to_string(&path) {
+                    collect_keyframe_names(&css, &mut names);
+                }
+            }
+        }
+    }
+    names
+}
+
+fn keyframe_names_for(script: &Path) -> Arc<HashSet<String>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, Arc<HashSet<String>>>>> = OnceLock::new();
+
+    let Some(css_dir) = css_directory_for(script) else {
+        return Arc::new(HashSet::new());
+    };
+    let mut cache = CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(found) = cache.get(&css_dir) {
+        return found.clone();
+    }
+
+    let started = std::time::Instant::now();
+    let names = Arc::new(read_keyframe_names(&css_dir));
+    log::info!(
+        "{}: collected {} keyframe name(s) in {:.1}ms",
+        css_dir.display(),
+        names.len(),
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    cache.insert(css_dir, names.clone());
+    names
+}
 
 fn is_css_hash(hash: &[u8]) -> bool {
     let len = hash.len();
@@ -100,7 +179,7 @@ fn match_exports_open(src: &[u8], p: usize) -> Option<usize> {
     Some(q + 1)
 }
 
-fn patch_css_classes(src: &[u8]) -> (Vec<u8>, usize) {
+fn patch_css_classes(src: &[u8], keyframes: &HashSet<String>) -> (Vec<u8>, usize) {
     let n = src.len();
     let mut out = Vec::with_capacity(n + n / 4 + 4096);
     let mut flush = 0usize;
@@ -186,6 +265,11 @@ fn patch_css_classes(src: &[u8]) -> (Vec<u8>, usize) {
         p += 1;
 
         if !is_css_hash(&src[hash_start..hash_start + hash_len]) {
+            continue;
+        }
+        if std::str::from_utf8(&src[hash_start..hash_start + hash_len])
+            .is_ok_and(|hash| keyframes.contains(hash))
+        {
             continue;
         }
 
@@ -366,10 +450,15 @@ fn patch_classlist(src: &[u8]) -> (Vec<u8>, usize) {
     (out, count)
 }
 
-pub fn patch(name: &str, content: &[u8]) -> (Vec<u8>, bool) {
+pub fn patch(name: &str, path: &Path, content: &[u8]) -> (Vec<u8>, bool) {
     let t0 = std::time::Instant::now();
 
-    let (patched, count) = patch_css_classes(content);
+    let keyframes = if content.windows(8).any(|w| w == b".exports") {
+        keyframe_names_for(path)
+    } else {
+        Arc::new(HashSet::new())
+    };
+    let (patched, count) = patch_css_classes(content, &keyframes);
     let (patched, cl_count) = patch_classlist(&patched);
 
     log::info!(
@@ -386,6 +475,72 @@ pub fn patch(name: &str, content: &[u8]) -> (Vec<u8>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn patch_css_classes_plain(src: &[u8]) -> (Vec<u8>, usize) {
+        patch_css_classes(src, &HashSet::new())
+    }
+
+    fn keyframes(names: &[&str]) -> HashSet<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn keyframe_exports_are_left_untouched() {
+        let src = b"e.exports={FloatingConfirmationAnimation:\"_3nfC3h6b3ggmMPL1nP37YZ\",coinFlip:\"ioCYZzrMW1sGR7VpkN806\"}";
+        let (out, count) = patch_css_classes(src, &keyframes(&["_3nfC3h6b3ggmMPL1nP37YZ"]));
+        assert_eq!(count, 1);
+        assert_eq!(
+            out,
+            b"e.exports={FloatingConfirmationAnimation:\"_3nfC3h6b3ggmMPL1nP37YZ\",coinFlip:\"ioCYZzrMW1sGR7VpkN806 coinFlip\"}"
+        );
+    }
+
+    #[test]
+    fn keyframe_names_are_collected_from_both_at_rules() {
+        let mut names = HashSet::new();
+        collect_keyframe_names(
+            "@keyframes _3nfC3h6b3ggmMPL1nP37YZ{from{a:b}}@-webkit-keyframes ioCYZzrMW1sGR7VpkN806 {to{a:b}}.x{animation:keyframesish 1s}@keyframes{}",
+            &mut names,
+        );
+        assert_eq!(
+            names,
+            keyframes(&["_3nfC3h6b3ggmMPL1nP37YZ", "ioCYZzrMW1sGR7VpkN806"])
+        );
+    }
+
+    #[test]
+    fn keyframes_are_read_from_the_css_directory_next_to_the_script() {
+        let root =
+            std::env::temp_dir().join(format!("millennium-keyframes-{}", std::process::id()));
+        let css = root.join("css");
+        std::fs::create_dir_all(&css).unwrap();
+        std::fs::write(
+            css.join("a.css"),
+            "@keyframes _3nfC3h6b3ggmMPL1nP37YZ{from{a:b}}",
+        )
+        .unwrap();
+        let script = root.join("sp.js");
+        let src = b"e.exports={FloatingConfirmationAnimation:\"_3nfC3h6b3ggmMPL1nP37YZ\",coinFlip:\"ioCYZzrMW1sGR7VpkN806\"}";
+        let (out, changed) = patch("sp.js", &script, src);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(changed);
+        assert_eq!(
+            out,
+            b"e.exports={FloatingConfirmationAnimation:\"_3nfC3h6b3ggmMPL1nP37YZ\",coinFlip:\"ioCYZzrMW1sGR7VpkN806 coinFlip\"}"
+        );
+    }
+
+    #[test]
+    fn exports_are_patched_as_before_when_no_css_directory_exists() {
+        let script = Path::new("/nonexistent/millennium/sp.js");
+        let src = b"e.exports={coinFlip:\"ioCYZzrMW1sGR7VpkN806\"}";
+        let (out, changed) = patch("sp.js", script, src);
+        assert!(changed);
+        assert_eq!(
+            out,
+            b"e.exports={coinFlip:\"ioCYZzrMW1sGR7VpkN806 coinFlip\"}"
+        );
+    }
     #[test]
     fn hash_accepts_digit() {
         assert!(is_css_hash(b"ioCYZzrMW1sGR7VpkN806"));
@@ -412,7 +567,8 @@ mod tests {
     }
     #[test]
     fn css_classes_bare_key() {
-        let (out, count) = patch_css_classes(b"e.exports={coinFlip:\"ioCYZzrMW1sGR7VpkN806\"}");
+        let (out, count) =
+            patch_css_classes_plain(b"e.exports={coinFlip:\"ioCYZzrMW1sGR7VpkN806\"}");
         assert_eq!(count, 1);
         assert_eq!(
             out,
@@ -421,8 +577,9 @@ mod tests {
     }
     #[test]
     fn css_classes_quoted_key() {
-        let (out, count) =
-            patch_css_classes(b"e.exports={\"ItemFocusAnim-darkGrey\":\"ioCYZzrMW1sGR7VpkN806\"}");
+        let (out, count) = patch_css_classes_plain(
+            b"e.exports={\"ItemFocusAnim-darkGrey\":\"ioCYZzrMW1sGR7VpkN806\"}",
+        );
         assert_eq!(count, 1);
         assert_eq!(
             out,
@@ -431,20 +588,20 @@ mod tests {
     }
     #[test]
     fn css_classes_skips_non_hash() {
-        let (out, count) = patch_css_classes(b"e.exports={key:\"tooshort\"}");
+        let (out, count) = patch_css_classes_plain(b"e.exports={key:\"tooshort\"}");
         assert_eq!(count, 0);
         assert_eq!(out, b"e.exports={key:\"tooshort\"}");
     }
     #[test]
     fn css_classes_skips_all_lowercase_value() {
-        let (out, count) = patch_css_classes(b"e.exports={key:\"abcdefghijklmnopqrstu\"}");
+        let (out, count) = patch_css_classes_plain(b"e.exports={key:\"abcdefghijklmnopqrstu\"}");
         assert_eq!(count, 0);
         assert_eq!(out, b"e.exports={key:\"abcdefghijklmnopqrstu\"}");
     }
     #[test]
     fn css_classes_multiple_matches() {
         let input = b"e.exports={a:\"ioCYZzrMW1sGR7VpkN806\",b:\"FocusNavigationRootABcd\"}";
-        let (out, count) = patch_css_classes(input);
+        let (out, count) = patch_css_classes_plain(input);
         assert_eq!(count, 2);
         assert!(out.starts_with(b"e.exports={a:\"ioCYZzrMW1sGR7VpkN806 a\""));
     }
@@ -452,33 +609,34 @@ mod tests {
     fn css_classes_multiple_export_blocks() {
         let input =
             b"a.exports={x:\"ioCYZzrMW1sGR7VpkN806\"};b.exports={y:\"FocusNavigationRootABcd\"}";
-        let (_, count) = patch_css_classes(input);
+        let (_, count) = patch_css_classes_plain(input);
         assert_eq!(count, 2);
     }
     #[test]
     fn css_classes_idempotent_on_already_patched() {
         let input = b"e.exports={coinFlip:\"ioCYZzrMW1sGR7VpkN806 coinFlip\"}";
-        let (out, count) = patch_css_classes(input);
+        let (out, count) = patch_css_classes_plain(input);
         assert_eq!(count, 0);
         assert_eq!(out, input.to_vec());
     }
     #[test]
     fn css_classes_skips_outside_exports() {
         let input = b"menuItems=[{urlName:\"SteamIDFriendsPage\"}]";
-        let (out, count) = patch_css_classes(input);
+        let (out, count) = patch_css_classes_plain(input);
         assert_eq!(count, 0);
         assert_eq!(out, input.to_vec());
     }
     #[test]
     fn css_classes_skips_equality_operator() {
         let input = b"if(e.exports=={}){}";
-        let (out, count) = patch_css_classes(input);
+        let (out, count) = patch_css_classes_plain(input);
         assert_eq!(count, 0);
         assert_eq!(out, input.to_vec());
     }
     #[test]
     fn css_classes_exports_with_spaces() {
-        let (out, count) = patch_css_classes(b"e.exports = {coinFlip:\"ioCYZzrMW1sGR7VpkN806\"}");
+        let (out, count) =
+            patch_css_classes_plain(b"e.exports = {coinFlip:\"ioCYZzrMW1sGR7VpkN806\"}");
         assert_eq!(count, 1);
         assert_eq!(
             out,
@@ -597,5 +755,38 @@ mod tests {
             out,
             b"a.classList.add(...s.foo.split(\" \"));((__milTgC)=>{const __milTgS=(t.bar).split(\" \");const __milTgH=__milTgC.contains(__milTgS[0]);__milTgH?__milTgC.remove(...__milTgS):__milTgC.add(...__milTgS);return!__milTgH;})(b.classList);c.classList.remove(...u.baz.split(\" \"))"
         );
+    }
+
+    #[test]
+    fn keyframes_in_a_real_steamui_directory() {
+        let Ok(dir) = std::env::var("MILLENNIUM_STABLE_STEAMUI_DIR") else {
+            return;
+        };
+        let mut rewritten = 0usize;
+        let mut skipped_toast = false;
+        let started = std::time::Instant::now();
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("js") {
+                continue;
+            }
+            let content = std::fs::read(&path).unwrap();
+            let (out, changed) = patch("real.js", &path, &content);
+            if changed {
+                rewritten += 1;
+            }
+            let text = String::from_utf8_lossy(&out);
+            if text.contains("FloatingConfirmationAnimation:\"_3nfC3h6b3ggmMPL1nP37YZ\"") {
+                skipped_toast = true;
+            }
+            assert!(!text.contains("_3nfC3h6b3ggmMPL1nP37YZ Floating"));
+        }
+        println!(
+            "files rewritten: {}, toast export untouched: {}, total {} ms",
+            rewritten,
+            skipped_toast,
+            started.elapsed().as_millis()
+        );
+        assert!(skipped_toast);
     }
 }

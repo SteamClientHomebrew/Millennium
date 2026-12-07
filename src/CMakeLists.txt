@@ -54,6 +54,7 @@ set(SOURCE_FILES
     engine/millennium_updater.cc
     engine/plugin_loader.cc
     engine/plugin_manager.cc
+    engine/theme_class_remapper.cc
     engine/star_parser.cc
     engine/plugin_webkit_store.cc
     engine/plugin_webkit_world_mgr.cc
@@ -247,6 +248,9 @@ elseif(UNIX AND NOT APPLE)
         set_target_properties(Millennium PROPERTIES COMPILE_FLAGS "-m32" LINK_FLAGS "-m32")
         target_compile_options(Millennium PRIVATE -m32 -Wall -Wextra -Wpedantic -Werror -Wno-c++26-extensions)
     endif()
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(Millennium PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-gnu-unique>)
+    endif()
 endif()
 
 target_link_libraries(Millennium libcurl minizip nlohmann_json)
@@ -264,5 +268,5 @@ if(WIN32)
 elseif(APPLE)
     target_link_libraries(Millennium "-framework AppKit")
 elseif(UNIX)
-    target_link_options(Millennium PRIVATE -Wl,--no-undefined)
+    target_link_options(Millennium PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL)
 endif()

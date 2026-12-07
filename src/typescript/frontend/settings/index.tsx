@@ -51,6 +51,9 @@ declare global {
 }
 
 const SETTINGS_TAB_KEY = 'millennium-settings-tab';
+const SETTINGS_ROUTE_PREFIX = '/millennium/settings';
+
+const isSettingsRoute = (route: unknown): route is string => typeof route === 'string' && route.startsWith(SETTINGS_ROUTE_PREFIX);
 const SETTINGS_RETURN_KEY = 'millennium-return-to-settings';
 const SETTINGS_ORIGINAL_START_PAGE_KEY = 'millennium-original-start-page';
 
@@ -73,7 +76,7 @@ export function handleSettingsReturnNavigation(): boolean {
 	}
 
 	const savedTab = sessionStorage.getItem(SETTINGS_TAB_KEY);
-	Navigation.Navigate(savedTab || '/millennium/settings');
+	Navigation.Navigate(isSettingsRoute(savedTab) ? savedTab : SETTINGS_ROUTE_PREFIX);
 	return true;
 }
 
@@ -202,7 +205,7 @@ export function MillenniumSettings() {
 					{...(currentPage ? { page: currentPage } : {})}
 					onPageRequested={(page: string) => {
 						setCurrentPage(page);
-						sessionStorage.setItem(SETTINGS_TAB_KEY, page);
+						if (isSettingsRoute(page)) sessionStorage.setItem(SETTINGS_TAB_KEY, page);
 					}}
 				/>
 			</UpdateContextProvider>
@@ -210,7 +213,10 @@ export function MillenniumSettings() {
 	);
 }
 
-function RenderSettingsModal(_: any, retObj: any) {
+function addRootMenuItems(retObj: any) {
+	const menuItems = retObj?.props?.menuItems;
+	if (!Array.isArray(menuItems) || menuItems.some((item) => item?.millenniumInjected)) return;
+
 	const items = [
 		{
 			name: locale.strMillennium,
@@ -218,6 +224,7 @@ function RenderSettingsModal(_: any, retObj: any) {
 				Navigation.Navigate('/millennium/settings');
 			},
 			visible: true,
+			millenniumInjected: true,
 		},
 		{
 			name: locale.strMillenniumLibraryManager,
@@ -225,12 +232,17 @@ function RenderSettingsModal(_: any, retObj: any) {
 				useQuickAccessStore.getState().openQuickAccess();
 			},
 			visible: true,
+			millenniumInjected: true,
 		},
 		'separator',
 	];
 
-	retObj?.props?.menuItems?.splice?.(retObj?.props?.menuItems?.length - 1, 0, ...items);
+	menuItems.splice(menuItems.length - 1, 0, ...items);
+}
+
+function RenderSettingsModal(_: any, retObj: any) {
+	addRootMenuItems(retObj);
 	return retObj?.type?.(retObj.props);
 }
 
-export { RenderSettingsModal };
+export { RenderSettingsModal, addRootMenuItems };

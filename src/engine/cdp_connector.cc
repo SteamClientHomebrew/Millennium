@@ -108,15 +108,19 @@ void socket_utils::connect_socket(std::shared_ptr<socket_utils::socket_t> socket
     std::string name = socket_props->name;
     auto on_connect_cb = socket_props->on_connect;
 
+    HANDLE hRead = INVALID_HANDLE_VALUE;
+    HANDLE hWrite = INVALID_HANDLE_VALUE;
     {
         std::unique_lock<std::mutex> lock(g_cdp_pipe_mutex);
         g_cdp_pipe_cv.wait(lock, []
         {
             return g_cdp_pipes_ready.load();
         });
+        hRead = g_cdp_pipe_read;
+        hWrite = g_cdp_pipe_write;
     }
 
-    if (g_cdp_pipe_read == INVALID_HANDLE_VALUE || g_cdp_pipe_write == INVALID_HANDLE_VALUE) {
+    if (hRead == INVALID_HANDLE_VALUE || hWrite == INVALID_HANDLE_VALUE) {
         LOG_ERROR("[{}] CDP pipes are not available. Cannot connect.", name);
         return;
     }
@@ -126,7 +130,6 @@ void socket_utils::connect_socket(std::shared_ptr<socket_utils::socket_t> socket
         return;
     }
 
-    HANDLE hWrite = g_cdp_pipe_write;
     auto cdp = std::make_shared<cdp_client>([hWrite](const std::string& payload) -> bool
     {
         return pipe_send(hWrite, payload);
@@ -138,7 +141,7 @@ void socket_utils::connect_socket(std::shared_ptr<socket_utils::socket_t> socket
     stop_pipe_drain();
 
     /** start the read loop on a background thread so messages flow immediately */
-    std::thread read_thread([hRead = g_cdp_pipe_read, cdp, name]()
+    std::thread read_thread([hRead, cdp, name]()
     {
         pipe_read_loop(hRead, cdp);
         logger.log("[{}] CDP pipe read loop exited.", name);

@@ -3,17 +3,17 @@
     "millennium-src": {
       "flake": false,
       "locked": {
-        "lastModified": 1794587997,
-        "narHash": "sha256-UZQSHMsAaYTcx1TDAI7FTqVRsMpB1jLBL8kYKivwbYo=",
+        "lastModified": 1796671002,
+        "narHash": "sha256-Q9Q7CbiRR1JgiLUUIaw+gyULvLqOXsuh5cgW3qAGe0E=",
         "owner": "SteamClientHomebrew",
         "repo": "Millennium",
-        "rev": "ac5e1ad646b1d1dd76a04aecf32d9e5e41779201",
+        "rev": "f2f98df33723ea9044c19e31b31a02e7cf4c81e2",
         "type": "github"
       },
       "original": {
         "owner": "SteamClientHomebrew",
         "repo": "Millennium",
-        "rev": "ac5e1ad646b1d1dd76a04aecf32d9e5e41779201",
+        "rev": "f2f98df33723ea9044c19e31b31a02e7cf4c81e2",
         "type": "github"
       }
     },
