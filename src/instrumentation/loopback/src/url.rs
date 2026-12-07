@@ -79,6 +79,10 @@ fn steam_install_path() {
     PathBuf::from(home).join("Library/Application Support/Steam")
 }
 
+pub fn steamui_path() -> PathBuf {
+    steam_install_path().join("steamui")
+}
+
 pub fn local_path_from_lb_url(url: &str) -> Option<PathBuf> {
     let host_end = url.find("steamloopback.host")?;
     let slash = url[host_end..].find('/')? + host_end;
@@ -98,7 +102,7 @@ pub fn local_path_from_lb_url(url: &str) -> Option<PathBuf> {
         }
     }
 
-    Some(steam_install_path().join("steamui").join(sanitized))
+    Some(steamui_path().join(sanitized))
 }
 
 #[cfg(test)]

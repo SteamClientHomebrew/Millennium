@@ -28,6 +28,8 @@
  * SOFTWARE.
  */
 
+use std::collections::HashSet;
+
 fn is_css_hash(hash: &[u8]) -> bool {
     let len = hash.len();
     if len < 18 || len > 30 {
@@ -100,7 +102,10 @@ fn match_exports_open(src: &[u8], p: usize) -> Option<usize> {
     Some(q + 1)
 }
 
-fn patch_css_classes(src: &[u8]) -> (Vec<u8>, usize) {
+/// Appends the readable name to every hashed class a CSS module exports. Names in `animation_only`
+/// are `@keyframes` names: scripts compare them with `animationName` and write them into `animation`
+/// styles, where a second word would change the value, so those are left as they are.
+fn patch_css_classes(src: &[u8], animation_only: &HashSet<Vec<u8>>) -> (Vec<u8>, usize) {
     let n = src.len();
     let mut out = Vec::with_capacity(n + n / 4 + 4096);
     let mut flush = 0usize;
@@ -186,6 +191,9 @@ fn patch_css_classes(src: &[u8]) -> (Vec<u8>, usize) {
         p += 1;
 
         if !is_css_hash(&src[hash_start..hash_start + hash_len]) {
+            continue;
+        }
+        if animation_only.contains(&src[hash_start..hash_start + hash_len]) {
             continue;
         }
 
@@ -369,7 +377,7 @@ fn patch_classlist(src: &[u8]) -> (Vec<u8>, usize) {
 pub fn patch(name: &str, content: &[u8]) -> (Vec<u8>, bool) {
     let t0 = std::time::Instant::now();
 
-    let (patched, count) = patch_css_classes(content);
+    let (patched, count) = patch_css_classes(content, crate::keyframes::animation_only_names());
     let (patched, cl_count) = patch_classlist(&patched);
 
     log::info!(
@@ -386,6 +394,12 @@ pub fn patch(name: &str, content: &[u8]) -> (Vec<u8>, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Most tests are about class names, with no animation names to leave out.
+    fn patch_css_classes(src: &[u8]) -> (Vec<u8>, usize) {
+        super::patch_css_classes(src, &HashSet::new())
+    }
+
     #[test]
     fn hash_accepts_digit() {
         assert!(is_css_hash(b"ioCYZzrMW1sGR7VpkN806"));
@@ -484,6 +498,25 @@ mod tests {
             out,
             b"e.exports = {coinFlip:\"ioCYZzrMW1sGR7VpkN806 coinFlip\"}"
         );
+    }
+    #[test]
+    fn css_classes_leaves_animation_names() {
+        let animation_only = HashSet::from([b"_3nfC3h6b3ggmMPL1nP37YZ".to_vec()]);
+        let input = b"e.exports={Toast:\"ioCYZzrMW1sGR7VpkN806\",FloatingConfirmationAnimation:\"_3nfC3h6b3ggmMPL1nP37YZ\",\"Fade-in\":\"_3nfC3h6b3ggmMPL1nP37YZ\",Last:\"FocusNavigationRootABcd\"}";
+        let (out, count) = super::patch_css_classes(input, &animation_only);
+        assert_eq!(count, 2);
+        assert_eq!(
+            out,
+            b"e.exports={Toast:\"ioCYZzrMW1sGR7VpkN806 Toast\",FloatingConfirmationAnimation:\"_3nfC3h6b3ggmMPL1nP37YZ\",\"Fade-in\":\"_3nfC3h6b3ggmMPL1nP37YZ\",Last:\"FocusNavigationRootABcd Last\"}"
+        );
+    }
+    #[test]
+    fn css_classes_only_animation_names_is_unchanged() {
+        let animation_only = HashSet::from([b"_3nfC3h6b3ggmMPL1nP37YZ".to_vec()]);
+        let input = b"e.exports={FloatingConfirmationAnimation:\"_3nfC3h6b3ggmMPL1nP37YZ\"}";
+        let (out, count) = super::patch_css_classes(input, &animation_only);
+        assert_eq!(count, 0);
+        assert_eq!(out, input.to_vec());
     }
     #[test]
     fn classlist_factory_call_remove() {

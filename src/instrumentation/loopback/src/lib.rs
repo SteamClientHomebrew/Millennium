@@ -2,6 +2,7 @@ mod css_classes;
 mod engine;
 mod exports;
 mod ipc;
+mod keyframes;
 mod logger;
 mod syntax;
 mod url;
