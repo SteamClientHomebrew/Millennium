@@ -102,6 +102,12 @@ if(MILLENNIUM_BUILD_MAIN)
     if(MILLENNIUM_NIX_64BIT)
         add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/src/bootstrap/linux)
     endif()
+
+    if(APPLE)
+        set(macos_runtime_targets Millennium hhx64 macos-child-hook macos-bootstrap millennium-cli ${MILLENNIUM_RTB_NAME})
+        add_custom_target(macos_runtime DEPENDS ${macos_runtime_targets})
+        install(TARGETS ${macos_runtime_targets} DESTINATION . COMPONENT macos-runtime)
+    endif()
 endif()
 
 if(MILLENNIUM_BUILD_TESTS)

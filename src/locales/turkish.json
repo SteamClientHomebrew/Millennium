@@ -268,7 +268,7 @@
 	"themeInstallerDescription": "ID ile bir kullanıcı teması yükleyin. Bu ID'leri şurada bir tema seçtikten sonra bulabilirsiniz:",
 	"quickCssEditorTitle": "Quick CSS Düzenleyici",
 	"updateCompletePendingRestart": "Yeniden başlatma bekleniyor",
-	"millenniumUpdateMacOS": "Otomatik Millennium güncellemeleri henüz macOS'te kullanılamıyor.\n\nGeçerli dalı yeniden derleyin, `./scripts/install_macos.sh --repair` ile yeniden yükleyin, ardından {0} sürümüne güncellemeyi tamamlamak için Steam'i yeniden başlatın.",
+	"millenniumUpdateMacOS": "Otomatik Millennium güncellemeleri henüz macOS'te kullanılamıyor.\n\nGeçerli dalı yeniden derleyin, `millennium setup` ile yeniden yükleyin, ardından {0} sürümüne güncellemeyi tamamlamak için Steam'i yeniden başlatın.",
 	"millenniumUpdateLinux": "Millennium'u {0} sürümüne güncellemek için terminalinizde aşağıdaki komutu çalıştırın:\n\n`{1}`",
 	"legacyPluginModalTitle": "Eklenti Uyumluluk Uyarısı",
 	"legacyPluginModalBody": "Dikkat! Aşağıdaki eklentiler Millennium'un eski bir sürümü için derlenmiş ve artık çalışmıyor. İyi haber — bir güncelleme zaten mevcut olabilir!",

@@ -256,7 +256,7 @@
   "themeInstallerDescription": "透過 ID 安裝使用者主題。在以下網站選擇主題後即可找到其 ID：",
   "quickCssEditorTitle": "Quick CSS 編輯器",
   "updateCompletePendingRestart": "等待重新啟動",
-  "millenniumUpdateMacOS": "macOS 尚不支援 Millennium 自動更新。\n\n請重新建置目前的分支，使用 `./scripts/install_macos.sh --repair` 重新安裝，然後重新啟動 Steam 以完成更新至 {0}。",
+  "millenniumUpdateMacOS": "macOS 尚不支援 Millennium 自動更新。\n\n請重新建置目前的分支，使用 `millennium setup` 重新安裝，然後重新啟動 Steam 以完成更新至 {0}。",
   "millenniumUpdateLinux": "若要將 Millennium 更新至 {0}，請在終端機執行以下命令：\n\n`{1}`",
   "legacyPluginModalTitle": "插件相容性警告",
   "legacyPluginModalBody": "請注意！以下插件是為舊版 Millennium 建置的，目前已無法運作。好消息是可能已經有更新可用！",

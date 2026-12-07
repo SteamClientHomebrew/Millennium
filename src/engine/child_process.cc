@@ -151,7 +151,9 @@ PluginProcess::~PluginProcess()
     if (m_pid > 0) {
         if (is_alive()) {
             ::kill(m_pid, SIGTERM);
-            for (int i = 0; i < 30 && is_alive(); ++i)
+            /* a deadline, so oversleeping on a loaded machine cannot stretch the grace period */
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+            while (is_alive() && std::chrono::steady_clock::now() < deadline)
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             if (is_alive()) {
                 ::kill(m_pid, SIGKILL);
@@ -545,13 +547,19 @@ std::unique_ptr<PluginProcess> spawn_plugin_process(const std::string& plugin_na
 #ifdef _WIN32
     plugin_ipc::socket_fd server_fd = static_cast<plugin_ipc::socket_fd>(::socket(AF_UNIX, SOCK_STREAM, 0));
     if (server_fd == INVALID_SOCKET) {
-#else
+#elif defined(__linux__)
     plugin_ipc::socket_fd server_fd = static_cast<plugin_ipc::socket_fd>(::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    if (server_fd < 0) {
+#else
+    plugin_ipc::socket_fd server_fd = static_cast<plugin_ipc::socket_fd>(::socket(AF_UNIX, SOCK_STREAM, 0));
     if (server_fd < 0) {
 #endif
         LOG_ERROR("[spawn] socket() failed for plugin '{}'", plugin_name);
         return nullptr;
     }
+#if defined(__APPLE__)
+    ::fcntl(server_fd, F_SETFD, FD_CLOEXEC);
+#endif
 
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
