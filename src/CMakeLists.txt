@@ -55,6 +55,7 @@ set(SOURCE_FILES
     engine/plugin_deps.cc
     engine/plugin_loader.cc
     engine/plugin_manager.cc
+    engine/theme_class_remapper.cc
     engine/star_parser.cc
     engine/plugin_webkit_store.cc
     engine/plugin_webkit_world_mgr.cc
@@ -140,15 +141,18 @@ endif()
 if(UNIX AND NOT APPLE)
     set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -D_GNU_SOURCE")
     set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D_GNU_SOURCE")
-    set(CMAKE_LIBRARY_PATH "/usr/lib32;/lib32" CACHE STRING "32-bit library search paths" FORCE)
-    set(CMAKE_FIND_ROOT_PATH "/usr/lib32;/lib32" CACHE STRING "32-bit find root path" FORCE)
-    set(ZLIBNG_FOUND FALSE CACHE BOOL "Disable zlib-ng detection" FORCE)
-    set(ZLIBNG_LIBRARY "" CACHE FILEPATH "Empty zlib-ng library path" FORCE)
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m32")
-    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m32")
-    set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -m32")
-    set(LUAJIT_BUILD_FLAGS "-m32" CACHE STRING "LuaJIT build flags" FORCE)
-    set(LUAJIT_TARGET_FLAGS "-m32" CACHE STRING "LuaJIT target flags" FORCE)
+
+    if(NOT MILLENNIUM_LINUX_X64)
+        set(CMAKE_LIBRARY_PATH "/usr/lib32;/lib32" CACHE STRING "32-bit library search paths" FORCE)
+        set(CMAKE_FIND_ROOT_PATH "/usr/lib32;/lib32" CACHE STRING "32-bit find root path" FORCE)
+        set(ZLIBNG_FOUND FALSE CACHE BOOL "Disable zlib-ng detection" FORCE)
+        set(ZLIBNG_LIBRARY "" CACHE FILEPATH "Empty zlib-ng library path" FORCE)
+        set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -m32")
+        set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -m32")
+        set(CMAKE_ASM_FLAGS "${CMAKE_ASM_FLAGS} -m32")
+        set(LUAJIT_BUILD_FLAGS "-m32" CACHE STRING "LuaJIT build flags" FORCE)
+        set(LUAJIT_TARGET_FLAGS "-m32" CACHE STRING "LuaJIT target flags" FORCE)
+    endif()
 endif()
 
 include(${MILLENNIUM_BASE}/scripts/cmake/bootstrap_deps.cmake)
@@ -238,8 +242,16 @@ set_target_properties(Millennium PROPERTIES
 if(WIN32)
     set_target_properties(Millennium PROPERTIES NO_EXPORT TRUE)
 elseif(UNIX AND NOT APPLE)
-    set_target_properties(Millennium PROPERTIES COMPILE_FLAGS "-m32" LINK_FLAGS "-m32")
-    target_compile_options(Millennium PRIVATE -m32 -Wall -Wextra -Wpedantic -Werror -Wno-c++26-extensions)
+    if(MILLENNIUM_LINUX_X64)
+        millennium_configure_linux_host_rpath(Millennium)
+        target_compile_options(Millennium PRIVATE -Wall -Wextra -Wpedantic -Werror -Wno-c++26-extensions)
+    else()
+        set_target_properties(Millennium PROPERTIES COMPILE_FLAGS "-m32" LINK_FLAGS "-m32")
+        target_compile_options(Millennium PRIVATE -m32 -Wall -Wextra -Wpedantic -Werror -Wno-c++26-extensions)
+    endif()
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(Millennium PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-gnu-unique>)
+    endif()
 endif()
 
 target_link_libraries(Millennium libcurl minizip nlohmann_json)
@@ -257,5 +269,5 @@ if(WIN32)
 elseif(APPLE)
     target_link_libraries(Millennium "-framework AppKit")
 elseif(UNIX)
-    target_link_options(Millennium PRIVATE -Wl,--no-undefined)
+    target_link_options(Millennium PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL)
 endif()

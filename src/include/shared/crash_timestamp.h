@@ -3,7 +3,7 @@
  *   _____ _ _ _             _
  *  |     |_| | |___ ___ ___|_|_ _ _____
  *  | | | | | | | -_|   |   | | | |     |
- *  |_|_|_|_|_|_|___|_|_|_|_|_|___|_|_|_|
+ *  |_|_|_|_|_|___|_|_|_|_|_|_|___|_|_|_|
  *
  * ==================================================
  *
@@ -30,28 +30,24 @@
 
 #pragma once
 
-#include "millennium/cdp_api.h"
-#include <nlohmann/json.hpp>
-#include <memory>
+#include <ctime>
 #include <string>
 
-class browser_extension_manager
+inline std::string format_crash_timestamp()
 {
-  public:
-    browser_extension_manager(std::shared_ptr<cdp_client> cdp);
-    ~browser_extension_manager();
+    char timestamp[64] = "unknown-time";
+    std::time_t now = std::time(nullptr);
+    struct tm tm_now{};
 
-    json get_extensions();
+#ifdef _WIN32
+    const bool ok = localtime_s(&tm_now, &now) == 0;
+#else
+    const bool ok = localtime_r(&now, &tm_now) != nullptr;
+#endif
 
-  private:
-    std::shared_ptr<cdp_client> m_cdp;
-    std::string m_target_id, m_session_id;
+    if (ok) {
+        std::strftime(timestamp, sizeof(timestamp), "%Y%m%d-%H%M%S", &tm_now);
+    }
 
-    void create_and_attach();
-    void destroy_and_detach();
-    bool create_target();
-    bool attach_to_target();
-
-    std::string create_hidden_window() const;
-    json evaluate_expression(std::string script);
-};
+    return timestamp;
+}

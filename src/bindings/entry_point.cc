@@ -148,7 +148,8 @@ head::millennium_backend::millennium_backend(std::shared_ptr<network_hook_ctl> n
 std::string head::millennium_backend::get_millennium_updater_script()
 {
 #ifdef __linux__
-    constexpr const char* default_script = "curl -fsSL 'https://steambrew.app/install.sh' | bash";
+    const bool on_beta_channel = CONFIG.get({ "general", "millenniumUpdateChannel" }, "stable").get<std::string>() == "beta";
+    const std::string default_script = std::string("curl -fsSL 'https://steambrew.app/install.sh' | bash") + (on_beta_channel ? " -s -- --beta" : "");
 
     /**
      * check if we are installed from nix flake
@@ -626,8 +627,9 @@ builtin_payload head::millennium_backend::Core_GetPluginBackendLogs(const builti
 {
     nlohmann::json logData = nlohmann::json::array();
     std::vector<plugin_manager::plugin_t> plugins = m_plugin_manager->get_all_plugins();
+    const auto loggers = get_plugin_logger_mgr();
 
-    for (auto& logger : get_plugin_logger_mgr()) {
+    for (auto& logger : loggers) {
         nlohmann::json logDataItem = nlohmann::json::array();
 
         for (auto& entry : mep::collect_log_snapshot(*logger, 200)) {
@@ -690,7 +692,6 @@ builtin_payload head::millennium_backend::Core_GetPluginBackendLogs(const builti
             { "timestamp", ""                    }
         };
 
-        auto& loggers = get_plugin_logger_mgr();
         for (size_t i = 0; i < loggers.size() && i < logData.size(); ++i) {
             if (loggers[i]->get_plugin_name(false) == crash.plugin_name) {
                 logData[i]["logs"].push_back(crash_entry);
