@@ -48,14 +48,31 @@ export function RegisterRootMenuWrapper(): boolean {
 	return true;
 }
 
-export function PatchRootMenu() {
-	if (wrapperRegistered) return;
+const PATCH_RETRY_INTERVAL_MS = 250;
+const PATCH_RETRY_ATTEMPTS = 40;
 
+const patchedMenuContent = new WeakSet<object>();
+
+function patchSteamRootMenu(): boolean {
 	const steamRootMenu = findInReactTree(getReactRoot(document.getElementById('root') as any), (m) => {
 		return m?.pendingProps?.title === 'Steam' && m?.pendingProps?.menuContent;
 	});
 
-	if (steamRootMenu?.pendingProps?.menuContent) {
-		afterPatch(steamRootMenu.pendingProps.menuContent, 'type', RenderSettingsModal);
+	const menuContent = steamRootMenu?.pendingProps?.menuContent;
+	if (!menuContent) return false;
+
+	if (!patchedMenuContent.has(menuContent)) {
+		patchedMenuContent.add(menuContent);
+		afterPatch(menuContent, 'type', RenderSettingsModal);
 	}
+	return true;
+}
+
+export function PatchRootMenu() {
+	if (wrapperRegistered || patchSteamRootMenu()) return;
+
+	let attempts = 0;
+	const timer = setInterval(() => {
+		if (patchSteamRootMenu() || ++attempts >= PATCH_RETRY_ATTEMPTS) clearInterval(timer);
+	}, PATCH_RETRY_INTERVAL_MS);
 }

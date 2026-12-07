@@ -8,7 +8,7 @@
     # Do not make this follow another nixpkgs.
     nixpkgs-bun.url = "github:nixos/nixpkgs/c59305bab2065cfecc4944690d9eedbb56f3a9fa";
 
-    millennium-src.url   = "github:SteamClientHomebrew/Millennium/bb922a8f330e7d16adad52b6fe883ea628e80584";
+    millennium-src.url   = "github:SteamClientHomebrew/Millennium/f2f98df33723ea9044c19e31b31a02e7cf4c81e2";
     millennium-src.flake = false;
   };
 
