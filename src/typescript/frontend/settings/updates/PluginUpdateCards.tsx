@@ -69,7 +69,7 @@ const StartPluginUpdate = async (ctx: UpdateContextProviderState, updateObject: 
 
 	if (wasEnabled) {
 		if (!updateSuccess) {
-			await Utils.ShowMessageBox(formatString(locale.updateFailed, updateObject?.name), SteamLocale('#Generic_Error'), { bAlertDialog: true });
+			await Utils.ShowMessageBox(formatString(locale.updateFailed, updateObject?.pluginInfo?.pluginJson?.common_name), SteamLocale('#Generic_Error'), { bAlertDialog: true });
 		}
 		setPluginProgress(key, { statusText: locale.strComplete, progress: 100 });
 		sessionStorage.setItem('millennium-settings-tab', '/millennium/settings/updates');
@@ -81,7 +81,7 @@ const StartPluginUpdate = async (ctx: UpdateContextProviderState, updateObject: 
 		setPluginProgress(key, { statusText: locale.strComplete, progress: 100 });
 		await fetchAvailableUpdates(true);
 	} else {
-		Utils.ShowMessageBox(formatString(locale.updateFailed, updateObject?.name), SteamLocale('#Generic_Error'), {
+		Utils.ShowMessageBox(formatString(locale.updateFailed, updateObject?.pluginInfo?.pluginJson?.common_name), SteamLocale('#Generic_Error'), {
 			bAlertDialog: true,
 		});
 	}
