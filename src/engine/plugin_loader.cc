@@ -203,7 +203,7 @@ void plugin_loader::init_devtools()
     constexpr auto targetFrame = "SharedJSContext";
     int attempts = 0;
 
-    while (true) {
+    while (m_cdp->is_active()) {
         auto targets = m_cdp->send_host("Target.getTargets").get();
 
         if (targets.contains("targetInfos") && targets["targetInfos"].is_array() && !targets["targetInfos"].empty()) {
@@ -221,9 +221,16 @@ void plugin_loader::init_devtools()
                     { "flatten",  true     }
                 };
 
-                auto result = m_cdp->send_host("Target.attachToTarget", attach_params).get();
-                /** set the session ID of the SharedJSContext */
-                m_cdp->set_shared_js_session_id(result.at("sessionId").get<std::string>());
+                try {
+                    auto result = m_cdp->send_host("Target.attachToTarget", attach_params).get();
+                    if (!result.contains("sessionId") || !result["sessionId"].is_string()) {
+                        throw std::runtime_error("SharedJSContext attach response missing sessionId");
+                    }
+                    /** set the session ID of the SharedJSContext */
+                    m_cdp->set_shared_js_session_id(result.at("sessionId").get<std::string>());
+                } catch (const cdp_cancelled&) {
+                    return;
+                }
 
                 break;
             }
@@ -236,6 +243,7 @@ void plugin_loader::init_devtools()
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
     }
 
+    if (!m_cdp->is_active() || m_cdp->get_shared_js_session_id().empty()) return;
     m_thread_pool->enqueue([this]()
     {
         logger.log("Connected to SharedJSContext in {} ms", duration_cast<milliseconds>(system_clock::now() - m_socket_con_time).count());
@@ -334,6 +342,11 @@ std::string plugin_loader::cdp_generate_shim_module()
     std::vector<std::string> script_list;
     std::vector<plugin_manager::plugin_t> plugins = m_plugin_manager->get_all_plugins();
 
+    /** Inject frontends in dependency order. Only this local list is sorted; the
+     *  enumeration order seen by the settings UI stays untouched. */
+    m_plugin_manager->sort_by_dependencies(plugins);
+    m_plugin_manager->remove_unrunnable(plugins);
+
     /** Add the builtin Millennium plugin first so it starts loading before all others */
     script_list.push_back(std::format("{}{}/millennium-frontend.js", m_network_hook_ctl->get_ftp_url(), GetScrambledApiPathToken()));
 
@@ -364,28 +377,31 @@ void plugin_loader::inject_frontend_shims(bool reload_frontend)
         return;
     }
 
+    const std::string shared_session = cdp->get_shared_js_session_id();
+    if (!cdp->is_session_active(shared_session)) return;
+
     /**
      * add the initial binding for the shared js context.
      * the rest is handled by the ffi_binder.
      */
-    const auto insert_ipc = std::make_shared<std::function<void()>>([self, cdp]()
+    const auto insert_ipc = std::make_shared<std::function<void()>>([self, cdp, shared_session]()
     {
-        cdp->send("Runtime.enable").get();
+        cdp->send_host("Runtime.enable", json::object(), shared_session).get();
 
         const json add_binding_params = {
             { "name", ffi_constants::binding_name }
         };
-        cdp->send("Runtime.addBinding", add_binding_params).get();
+        cdp->send_host("Runtime.addBinding", add_binding_params, shared_session).get();
 
         const json add_extension_binding_params = {
             { "name", ffi_constants::extension_binding_name }
         };
-        cdp->send("Runtime.addBinding", add_extension_binding_params).get();
+        cdp->send_host("Runtime.addBinding", add_extension_binding_params, shared_session).get();
 
         const json add_cdp_proxy_params = {
             { "name", ffi_constants::cdp_proxy_binding_name }
         };
-        cdp->send("Runtime.addBinding", add_cdp_proxy_params).get();
+        cdp->send_host("Runtime.addBinding", add_cdp_proxy_params, shared_session).get();
 
         logger.log("Frontend notifier finished!");
     });
@@ -396,17 +412,17 @@ void plugin_loader::inject_frontend_shims(bool reload_frontend)
      * whatever document is current when it's called - i.e. after any pending reload
      * below has actually finished, never before it.
      */
-    const auto create_isolated_worlds = std::make_shared<std::function<void()>>([self, cdp]()
+    const auto create_isolated_worlds = std::make_shared<std::function<void()>>([self, cdp, shared_session]()
     {
         const std::string isolated_ctx_script = get_cdp_isolated_ctx_script();
-        const std::string shared_js_session = cdp->get_shared_js_session_id();
+        const std::string shared_js_session = shared_session;
 
         if (isolated_ctx_script.empty()) return;
 
         const auto plugins = self->m_plugin_manager->get_enabled_plugins();
         for (const auto& plugin : plugins) {
             try {
-                auto frame_result = cdp->send("Page.getFrameTree").get();
+                auto frame_result = cdp->send_host("Page.getFrameTree", json::object(), shared_session).get();
                 const std::string frame_id = frame_result["frameTree"]["frame"]["id"].get<std::string>();
 
                 const json create_world_params = {
@@ -414,20 +430,22 @@ void plugin_loader::inject_frontend_shims(bool reload_frontend)
                     { "worldName", std::format("millennium-{}", plugin.plugin_name) },
                     { "grantUniversalAccess", false }
                 };
-                auto world_result = cdp->send("Page.createIsolatedWorld", create_world_params).get();
+                auto world_result = cdp->send_host("Page.createIsolatedWorld", create_world_params, shared_session).get();
                 const int ctx_id = world_result["executionContextId"].get<int>();
 
                 const json eval_params = {
                     { "expression", isolated_ctx_script },
                     { "contextId",  ctx_id              }
                 };
-                cdp->send("Runtime.evaluate", eval_params).get();
+                cdp->send_host("Runtime.evaluate", eval_params, shared_session).get();
 
                 if (self->m_ffi_binder) {
                     self->m_ffi_binder->register_isolated_ctx(plugin.plugin_name, ctx_id, shared_js_session);
                 }
 
                 logger.log("Created isolated CDP world for plugin '{}' (ctx {})", plugin.plugin_name, ctx_id);
+            } catch (const cdp_cancelled&) {
+                return;
             } catch (const std::exception& e) {
                 LOG_ERROR("Failed to create isolated world for plugin '{}': {}", plugin.plugin_name, e.what());
             }
@@ -440,7 +458,7 @@ void plugin_loader::inject_frontend_shims(bool reload_frontend)
      * or the existing one otherwise. Isolated worlds must never be created before a pending
      * reload actually completes, since chromium destroys them on navigation.
      */
-    const auto reload = std::make_shared<std::function<void()>>([reload_frontend, self, cdp, create_isolated_worlds]()
+    const auto reload = std::make_shared<std::function<void()>>([reload_frontend, self, cdp, shared_session, create_isolated_worlds]()
     {
         json reload_params = {
             { "ignoreCache", true }
@@ -454,17 +472,15 @@ void plugin_loader::inject_frontend_shims(bool reload_frontend)
             self->m_skip_next_inject_reload.store(true, std::memory_order_release);
 
             try {
-                json result;
-                do {
-                    result = cdp->send("Page.reload", reload_params).get();
-                }
-                /** empty means it was successful */
-                while (!result.empty());
-            } catch (...) {
+                cdp->send_host("Page.reload", reload_params, shared_session).get();
+            } catch (const cdp_cancelled&) {
                 /* CDP died before/during reload — clear the flag so the next genuine
                    reconnect still gets its own reload rather than silently skipping it. */
                 self->m_skip_next_inject_reload.store(false, std::memory_order_release);
                 return;
+            } catch (const std::exception&) {
+                self->m_skip_next_inject_reload.store(false, std::memory_order_release);
+                throw;
             }
         }
 
@@ -474,9 +490,9 @@ void plugin_loader::inject_frontend_shims(bool reload_frontend)
     /**
      * tell chromium to run Millennium's frontend every time a new document is loaded.
      */
-    const auto insert_millennium = std::make_shared<std::function<void()>>([self, cdp]()
+    const auto insert_millennium = std::make_shared<std::function<void()>>([self, cdp, shared_session]()
     {
-        cdp->send("Page.enable").get();
+        cdp->send_host("Page.enable", json::object(), shared_session).get();
 
         if (!self->document_script_id.empty()) {
             const json params = {
@@ -484,7 +500,9 @@ void plugin_loader::inject_frontend_shims(bool reload_frontend)
             };
 
             try {
-                cdp->send("Page.removeScriptToEvaluateOnNewDocument", params).get();
+                cdp->send_host("Page.removeScriptToEvaluateOnNewDocument", params, shared_session).get();
+            } catch (const cdp_cancelled&) {
+                throw;
             } catch (const std::exception& e) {
                 LOG_ERROR("Page.removeScriptToEvaluateOnNewDocument failed (stale identifier?): {}", e.what());
             }
@@ -495,26 +513,11 @@ void plugin_loader::inject_frontend_shims(bool reload_frontend)
             { "source", self->cdp_generate_shim_module() }
         };
 
-        constexpr int max_retries = 3;
-        for (int attempt = 0; attempt < max_retries; ++attempt) {
-            try {
-                auto result = cdp->send("Page.addScriptToEvaluateOnNewDocument", params).get();
-
-                if (!result.contains("identifier") || !result["identifier"].is_string()) {
-                    LOG_ERROR("Page.addScriptToEvaluateOnNewDocument returned unexpected result: {}", result.dump());
-                    continue;
-                }
-
-                self->document_script_id = result["identifier"].get<std::string>();
-                return;
-            } catch (const std::exception& e) {
-                LOG_ERROR("Page.addScriptToEvaluateOnNewDocument failed (attempt {}/{}): {}", attempt + 1, max_retries, e.what());
-            }
-
-            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        auto result = cdp->send_host("Page.addScriptToEvaluateOnNewDocument", params, shared_session).get();
+        if (!result.contains("identifier") || !result["identifier"].is_string()) {
+            throw std::runtime_error("Page.addScriptToEvaluateOnNewDocument response missing identifier");
         }
-
-        LOG_ERROR("Failed to register SDK script after {} attempts — frontend will not load", max_retries);
+        self->document_script_id = result["identifier"].get<std::string>();
     });
 
     /**
@@ -529,9 +532,13 @@ void plugin_loader::inject_frontend_shims(bool reload_frontend)
             logger.log("Notifying frontend of backend load...");
             self->m_backend_initializer->compat_restore_shared_js_context();
 
-            (*insert_ipc)();
-            (*insert_millennium)();
-            (*reload)();
+            try {
+                (*insert_ipc)();
+                (*insert_millennium)();
+                (*reload)();
+            } catch (const cdp_cancelled&) {
+                return;
+            }
         });
     });
 }
@@ -1117,15 +1124,50 @@ void plugin_loader::set_plugins_enabled(const std::vector<std::pair<std::string,
     bool should_start_backends = false;
     std::vector<std::string> plugins_to_disable;
 
-    for (const auto& [name, enabled] : plugins) {
-        m_plugin_manager->set_plugin_enabled(name.c_str(), enabled);
-        logger.log("requested to {} plugin [{}]", enabled ? "enable" : "disable", name);
+    std::vector<std::string> pending_enables;
 
+    for (const auto& [name, enabled] : plugins) {
         if (enabled) {
-            should_start_backends = true;
-        } else {
-            plugins_to_disable.push_back(name);
+            pending_enables.push_back(name);
+            continue;
         }
+
+        m_plugin_manager->set_plugin_enabled(name.c_str(), false);
+        logger.log("requested to disable plugin [{}]", name);
+        plugins_to_disable.push_back(name);
+
+        /** plugins that require this one can't run without it, so they go down with it.
+            the UI asks the user first; this keeps the config honest either way. */
+        for (const auto& dependent : m_plugin_manager->get_enabled_dependents(name)) {
+            logger.warn("disabling plugin '{}' because it requires '{}'", dependent, name);
+            m_plugin_manager->set_plugin_enabled(dependent.c_str(), false);
+            plugins_to_disable.push_back(dependent);
+        }
+    }
+
+    /** a plugin that declares "requires" can't run without them, so it is only enabled once they are.
+        repeating until nothing changes lets a plugin and its requirement be enabled in one batch,
+        whatever order they were requested in. the UI blocks the rest too; this covers a hand-edited config. */
+    for (bool progressed = true; progressed && !pending_enables.empty();) {
+        progressed = false;
+
+        for (auto it = pending_enables.begin(); it != pending_enables.end();) {
+            if (!m_plugin_manager->get_unmet_requirements(*it).empty()) {
+                ++it;
+                continue;
+            }
+
+            m_plugin_manager->set_plugin_enabled(it->c_str(), true);
+            logger.log("requested to enable plugin [{}]", *it);
+            should_start_backends = true;
+            it = pending_enables.erase(it);
+            progressed = true;
+        }
+    }
+
+    for (const auto& name : pending_enables) {
+        logger.warn("refusing to enable plugin '{}': it requires {}", name, join_strings(m_plugin_manager->get_unmet_requirements(name), ", "));
+        m_plugin_manager->set_plugin_enabled(name.c_str(), false);
     }
 
     /** destroy all plugins that need to be disabled */
@@ -1150,16 +1192,18 @@ void plugin_loader::set_plugins_enabled(const std::vector<std::pair<std::string,
         }
         this->log_enabled_plugins();
 
-        for (const auto& [name, enabled] : plugins) {
-            if (!enabled) continue;
-            if (m_backend_manager->is_any_backend_running(name)) continue;
+        /** walk the refreshed snapshot instead of the request list, so a batch of
+            newly enabled plugins spawns in dependency order rather than request order */
+        for (auto& plugin : *m_enabledPluginsPtr) {
+            const bool just_enabled = std::any_of(plugins.begin(), plugins.end(), [&](const auto& request)
+            {
+                return request.second && request.first == plugin.plugin_name;
+            });
 
-            for (auto& plugin : *m_enabledPluginsPtr) {
-                if (plugin.plugin_name == name) {
-                    m_backend_manager->spawn_plugin(plugin);
-                    break;
-                }
-            }
+            if (!just_enabled) continue;
+            if (m_backend_manager->is_any_backend_running(plugin.plugin_name)) continue;
+
+            m_backend_manager->spawn_plugin(plugin);
         }
     }
 

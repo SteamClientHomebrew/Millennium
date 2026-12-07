@@ -194,24 +194,6 @@ html body .MillenniumButton.MillenniumIconButton.MillenniumIconButtonWithText {
 		overflow: visible !important;
 		flex-grow: 1;
 	}
-
-	.sideBarUpdatesItem {
-		display: flex;
-		gap: var(--MillenniumSpacing-Normal);
-		justify-content: space-between;
-		align-items: center;
-		overflow: visible !important;
-	}
-
-	.FriendMessageCount {
-		display: flex !important;
-		margin-top: 0px !important;
-		position: initial !important;
-
-		line-height: 20px;
-		height: fit-content !important;
-		width: fit-content !important;
-	}
 }
 
 /**
@@ -308,7 +290,8 @@ html body .MillenniumButton.MillenniumIconButton.MillenniumIconButtonWithText {
 }
 
 .MillenniumItem_Version,
-.MillenniumPlugins_Metrics {
+.MillenniumPlugins_Metrics,
+.MillenniumPlugins_Dependencies {
 	display: flex;
 	gap: var(--MillenniumSpacing-Small);
 }
@@ -325,7 +308,8 @@ html body .MillenniumButton.MillenniumIconButton.MillenniumIconButtonWithText {
 }
 
 .MillenniumItem_Version span,
-.MillenniumPlugins_Metrics span {
+.MillenniumPlugins_Metrics span,
+.MillenniumPlugins_Dependencies span {
 	color: var(--MillenniumTextColor-Muted);
 	font: var(--MillenniumText-BodySmall);
 	background: rgba(255, 255, 255, 0.05);
@@ -337,17 +321,20 @@ html body .MillenniumButton.MillenniumIconButton.MillenniumIconButtonWithText {
     gap: 5px;
 }
 
-.MillenniumPlugins_Metrics span {
-	animation: MillenniumMetrics_Flash 0.6s ease-out;
+.MillenniumPlugins_Dependencies b {
+	font-weight: normal;
 }
 
-.MillenniumItem_BrowserExtension {
-	height: 20px;
-	padding: 0 8px;
-	border-radius: 6px;
-	background-color: var(--MillenniumTextColor-Muted);
-	border: 1px solid #5c5c5c;
-	box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.3);
+.MillenniumDependency_Met {
+	color: var(--MillenniumTextColor-Success);
+}
+
+.MillenniumDependency_Unmet {
+	color: var(--MillenniumTextColor-Error);
+}
+
+.MillenniumPlugins_Metrics span {
+	animation: MillenniumMetrics_Flash 0.6s ease-out;
 }
 
 /**
@@ -394,21 +381,6 @@ html body .MillenniumButton.MillenniumIconButton.MillenniumIconButtonWithText {
 	}
 }
 
-.MillenniumUpdates_ProgressBar {
-	/* <Field> override */
-	align-self: baseline;
-
-	&:not([role="progressbar"]) {
-		padding: 0 !important;
-		/* icon button size + .DialogButton margin-block * 2 */
-		height: calc(32px + 2px * 2) !important;
-
-		&::after {
-			content: unset !important;
-		}
-	}
-}
-
 /**
  * Dialogs
  */
@@ -434,18 +406,10 @@ html body .MillenniumButton.MillenniumIconButton.MillenniumIconButtonWithText {
 /**
  * Other
  */
-.MillenniumPluginSettingsGrid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: var(--MillenniumSpacing-Large);
-    padding: 2ex 5ex 2ex 5ex;
-}
-
 ._1aw7cA3mAZfWt8idAlVJWi:has(.SliderControlPanelGroup) {
 	width: -webkit-fill-available;
 }
 
-.MillenniumPluginSettingsSliderValue,
 .MillenniumThemeSliderValue {
     position: absolute;
     right: 0;
@@ -468,7 +432,7 @@ html body .MillenniumButton.MillenniumIconButton.MillenniumIconButtonWithText {
 }
 `;
 
-export const MillenniumDesktopSidebarStyles = ({ openAnimStart, isDesktopMenuOpen }: { openAnimStart: boolean; isDesktopMenuOpen: boolean; isViewingPlugin: boolean }) => {
+export const MillenniumDesktopSidebarStyles = ({ openAnimStart, isDesktopMenuOpen }: { openAnimStart: boolean; isDesktopMenuOpen: boolean }) => {
 	const styles = `
     .title-area {
       	z-index: 999999 !important;

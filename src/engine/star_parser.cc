@@ -504,10 +504,17 @@ std::optional<plugin_manager::plugin_t> parse_star_file(const std::filesystem::p
         { "description", metadata.value("description", std::string{}) },
         { "author", metadata.value("author", std::string{}) },
         { "version", metadata.value("version", std::string{}) },
+        { "sourceCommit", metadata.value("sourceCommit", std::string{}) },
         { "backendType", "lua" },
         { "useBackend", has_backend },
         { "trusted", is_trusted }
     };
+
+    for (const auto* field : { "requires", "dependencies" }) {
+        if (metadata.contains(field) && metadata[field].is_array()) {
+            plugin_json[field] = metadata[field];
+        }
+    }
 
     plugin_manager::plugin_t plugin;
     plugin.plugin_name = plugin_id;

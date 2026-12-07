@@ -66,6 +66,7 @@ static HANDLE g_lb_child_read = INVALID_HANDLE_VALUE;
 static HANDLE g_lb_child_write = INVALID_HANDLE_VALUE;
 static std::thread g_pipe_drain_thread;
 static std::atomic<bool> g_pipe_drain_stop{ false };
+static std::mutex g_pipe_drain_mutex;
 #elif __linux__
 int g_cdp_pipe_read_fd = -1;
 int g_cdp_pipe_write_fd = -1;
@@ -210,7 +211,7 @@ cleanup:
 #endif /* __linux__ */
 
 #ifdef _WIN32
-void stop_pipe_drain()
+static void stop_pipe_drain_locked()
 {
     g_pipe_drain_stop = true;
     if (g_pipe_drain_thread.joinable()) {
@@ -219,19 +220,37 @@ void stop_pipe_drain()
          * the drain thread may not have entered ReadFile yet when we call
          * CancelSynchronousIo, in which case it silently does nothing and the
          * thread would otherwise block forever once it does call ReadFile.
-         * keep retrying until the thread has actually exited.
+         * keep retrying until the thread has actually exited, but give up
+         * after a bounded amount of time so shutdown can't hang forever.
          */
-        while (WaitForSingleObject(hThread, 0) == WAIT_TIMEOUT) {
+        constexpr int kMaxWaitMs = 15000;
+        int waited_ms = 0;
+        while (WaitForSingleObject(hThread, 0) == WAIT_TIMEOUT && waited_ms < kMaxWaitMs) {
             CancelSynchronousIo(hThread);
             Sleep(1);
+            waited_ms++;
         }
-        g_pipe_drain_thread.join();
+
+        if (WaitForSingleObject(hThread, 0) == WAIT_TIMEOUT) {
+            logger.warn("stop_pipe_drain: CDP pipe drain thread did not exit within {}ms, detaching.", kMaxWaitMs);
+            g_pipe_drain_thread.detach();
+        } else {
+            g_pipe_drain_thread.join();
+        }
     }
+}
+
+void stop_pipe_drain()
+{
+    std::lock_guard<std::mutex> lock(g_pipe_drain_mutex);
+    stop_pipe_drain_locked();
 }
 #endif
 
-const char* Plat_HookedCreateSimpleProcess(const char* cmd)
+const char* Plat_HookedCreateSimpleProcess(const char* cmd, bool* matched = nullptr)
 {
+    if (matched) *matched = false;
+
     if (!cmd) {
         LOG_ERROR("Plat_HookedCreateSimpleProcess: received null cmd");
         return cmd;
@@ -249,10 +268,32 @@ const char* Plat_HookedCreateSimpleProcess(const char* cmd)
         "Steam Helper";
 #endif
 
-    if (cmd_line.executable() != target_executable) {
+    const std::string_view executable = cmd_line.executable();
+
+    bool is_webhelper_target = executable == target_executable;
+#if defined(MILLENNIUM_LINUX_X64)
+    /** The SteamRT3 client launches the webhelper ELF directly, not the shell wrapper. */
+    is_webhelper_target = is_webhelper_target || executable == "steamwebhelper";
+#endif
+
+    if (!is_webhelper_target) {
         logger.log("dispatching: {}", cmd_line.exec);
         return cmd;
     }
+
+    /**
+     * CEF relaunches same bin for internal GPU/renderer/utility
+     * Only the top-level browser process launch should get
+     * CDP/loopback pipe setup below; subprocess relaunches never carry "--type="
+     */
+    for (const auto& param : cmd_line.params) {
+        if (param.compare(0, 7, "--type=") == 0) {
+            logger.log("dispatching subprocess relaunch: {}", cmd);
+            return cmd;
+        }
+    }
+
+    if (matched) *matched = true;
 
     if (!millennium_lifecycle::get().backends_loaded.flag.load()) {
         millennium_lifecycle::get().backends_loaded.wait();
@@ -312,20 +353,20 @@ const char* Plat_HookedCreateSimpleProcess(const char* cmd)
             logger.log("CDP pipes created (child read={}, child write={}, parent read={}, parent write={})", reinterpret_cast<uintptr_t>(hChildRead),
                        reinterpret_cast<uintptr_t>(hChildWrite), reinterpret_cast<uintptr_t>(hParentRead), reinterpret_cast<uintptr_t>(hParentWrite));
 
-            g_pipe_drain_stop = false;
-            g_pipe_drain_thread = std::thread([hRead = hParentRead]()
             {
-                char buf[4096];
-                DWORD bytesRead = 0;
-                while (!g_pipe_drain_stop.load(std::memory_order_acquire)) {
-                    BOOL ok = ReadFile(hRead, buf, sizeof(buf), &bytesRead, nullptr);
-                    if (!ok) {
-                        DWORD err = GetLastError();
-                        if (err == ERROR_BROKEN_PIPE || err == ERROR_INVALID_HANDLE || err == ERROR_OPERATION_ABORTED) break;
+                std::lock_guard<std::mutex> drain_lock(g_pipe_drain_mutex);
+                stop_pipe_drain_locked();
+                g_pipe_drain_stop = false;
+                g_pipe_drain_thread = std::thread([hRead = hParentRead]()
+                {
+                    char buf[4096];
+                    DWORD bytesRead = 0;
+                    while (!g_pipe_drain_stop.load(std::memory_order_acquire)) {
+                        if (!ReadFile(hRead, buf, sizeof(buf), &bytesRead, nullptr)) break;
                     }
-                }
-                logger.log("CDP pipe drain thread exited.");
-            });
+                    logger.log("CDP pipe drain thread exited.");
+                });
+            }
 
             {
                 std::lock_guard<std::mutex> lock(g_cdp_pipe_mutex);
@@ -372,7 +413,27 @@ const char* Plat_HookedCreateSimpleProcess(const char* cmd)
         if (create_pv_shim()) {
             cmd_line.ensure_param("--millennium-loopback-ipc-fds", "5,6");
             cmd_line.params.insert(cmd_line.params.begin(), cmd_line.exec);
+#if defined(MILLENNIUM_LINUX_X64)
+            /**
+             * The SteamRT3 client already runs inside its pressure-vessel container, so there is
+             * no pressure-vessel stage in front of the webhelper to impersonate. libmillennium_pvs64
+             * reopens the FIFOs on fds 3-6 and execs the command directly.
+             *
+             * The shim lives beside this library. On an FHS layout that is /usr/lib/millennium,
+             * which only exists on the host, so translate it through /run/host when needed.
+             */
+            std::string pvs64 = find_pvs64_binary();
+            if (access(pvs64.c_str(), X_OK) != 0) {
+                std::string host_path = "/run/host" + pvs64;
+                if (access(host_path.c_str(), X_OK) == 0) pvs64 = host_path;
+            }
+
+            cmd_line.params.insert(cmd_line.params.begin(), pvs64);
             cmd_line.params.insert(cmd_line.params.begin(), "PRESSURE_VESSEL_PREFIX=" + g_pv_shim_dir);
+            cmd_line.params.insert(cmd_line.params.begin(), "MILLENNIUM_PVS64_DIRECT_EXEC=1");
+#else
+            cmd_line.params.insert(cmd_line.params.begin(), "PRESSURE_VESSEL_PREFIX=" + g_pv_shim_dir);
+#endif
             cmd_line.exec = "/usr/bin/env";
 
             if (g_cdp_pipe_change_efd < 0) {
@@ -416,17 +477,27 @@ PVOID g_notification_cookie = nullptr;
 using CreateProcessInternalW_t = BOOL(WINAPI*)(HANDLE, LPCWSTR, LPWSTR, LPSECURITY_ATTRIBUTES, LPSECURITY_ATTRIBUTES, BOOL, DWORD, LPVOID, LPCWSTR, LPSTARTUPINFOW,
                                                LPPROCESS_INFORMATION, PHANDLE);
 
-static snare_inline_t g_create_hook = nullptr;
 static snare_inline_t g_rdcw_hook = nullptr;
 static snare_inline_t g_create_process_internal_hook = nullptr;
-static std::once_flag g_tier0_hook_once;
 
-HMODULE steam_tier0_module;
-
-INT hooked_create_simple_process(const char* a1, char a2, const char* lp_multi_byte_str)
+static std::string wide_to_utf8(const wchar_t* wide)
 {
-    auto orig = reinterpret_cast<INT(__cdecl*)(const char*, char, const char*, void*)>(snare_inline_get_trampoline(g_create_hook));
-    return orig(Plat_HookedCreateSimpleProcess(a1), a2, lp_multi_byte_str, nullptr);
+    if (!wide) return {};
+    int len = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string out(static_cast<size_t>(len - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), len, nullptr, nullptr);
+    return out;
+}
+
+static std::wstring utf8_to_wide(const std::string& utf8)
+{
+    if (utf8.empty()) return {};
+    int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
+    if (len <= 0) return {};
+    std::wstring out(static_cast<size_t>(len - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, out.data(), len);
+    return out;
 }
 
 BOOL WINAPI hooked_create_process_internal_w(HANDLE hUserToken, LPCWSTR lpApplicationName, LPWSTR lpCommandLine, LPSECURITY_ATTRIBUTES lpProcessAttributes,
@@ -435,9 +506,17 @@ BOOL WINAPI hooked_create_process_internal_w(HANDLE hUserToken, LPCWSTR lpApplic
 {
     auto orig = reinterpret_cast<CreateProcessInternalW_t>(snare_inline_get_trampoline(g_create_process_internal_hook));
 
-    if (g_cdp_pipes_ready.load(std::memory_order_acquire) && lpCommandLine) {
-        std::wstring cmd(lpCommandLine);
-        if (cmd.find(L"steamwebhelper") != std::wstring::npos) {
+    static thread_local std::wstring rewritten_cmd_line;
+
+    if (lpCommandLine && std::wcsstr(lpCommandLine, L"steamwebhelper") != nullptr) {
+        std::string narrow_cmd = wide_to_utf8(lpCommandLine);
+        bool matched = false;
+        const char* rewritten = Plat_HookedCreateSimpleProcess(narrow_cmd.c_str(), &matched);
+
+        if (matched) {
+            rewritten_cmd_line = utf8_to_wide(rewritten);
+            LPWSTR effective_cmd_line = rewritten_cmd_line.data();
+
             logger.log("CreateProcessInternalW hook fired for steamwebhelper (bInheritHandles: {} -> TRUE, dwCreationFlags: 0x{:X})", bInheritHandles, dwCreationFlags);
 
             std::vector<HANDLE> inherit_handles;
@@ -459,7 +538,7 @@ BOOL WINAPI hooked_create_process_internal_w(HANDLE hUserToken, LPCWSTR lpApplic
                 siex.StartupInfo.cb = sizeof(STARTUPINFOEXW);
                 siex.lpAttributeList = attr_list;
 
-                BOOL result = orig(hUserToken, lpApplicationName, lpCommandLine, lpProcessAttributes, lpThreadAttributes, TRUE, dwCreationFlags | EXTENDED_STARTUPINFO_PRESENT,
+                BOOL result = orig(hUserToken, lpApplicationName, effective_cmd_line, lpProcessAttributes, lpThreadAttributes, TRUE, dwCreationFlags | EXTENDED_STARTUPINFO_PRESENT,
                                    lpEnvironment, lpCurrentDirectory, reinterpret_cast<LPSTARTUPINFOW>(&siex), lpProcessInformation, hNewToken);
 
                 DeleteProcThreadAttributeList(attr_list);
@@ -486,7 +565,7 @@ BOOL WINAPI hooked_create_process_internal_w(HANDLE hUserToken, LPCWSTR lpApplic
             if (attr_init_ok) DeleteProcThreadAttributeList(attr_list);
             LOG_ERROR("Failed to build PROC_THREAD_ATTRIBUTE_HANDLE_LIST (error {}), falling back to full inherit.", GetLastError());
 
-            BOOL result = orig(hUserToken, lpApplicationName, lpCommandLine, lpProcessAttributes, lpThreadAttributes, TRUE, dwCreationFlags, lpEnvironment, lpCurrentDirectory,
+            BOOL result = orig(hUserToken, lpApplicationName, effective_cmd_line, lpProcessAttributes, lpThreadAttributes, TRUE, dwCreationFlags, lpEnvironment, lpCurrentDirectory,
                                lpStartupInfo, lpProcessInformation, hNewToken);
             if (g_cdp_child_read != INVALID_HANDLE_VALUE) {
                 CloseHandle(g_cdp_child_read);
@@ -512,56 +591,33 @@ BOOL WINAPI hooked_create_process_internal_w(HANDLE hUserToken, LPCWSTR lpApplic
                 lpStartupInfo, lpProcessInformation, hNewToken);
 }
 
-/**
- * tier0_s.dll is a *cross platform* library bundled with Steam that helps it
- * manage low-level system interactions and provides various utility functions.
- *
- * It houses various functions, and we are interested in hooking its functions Steam
- * uses to spawn the Steam web helper.
- *
- * Guarded by std::once_flag because the DLL notification callback and the
- * already-loaded check can both fire for the same module.  Without the guard,
- * a second call would leak the first hook object and double-hook the function.
- */
-VOID handle_tier0_dll(PVOID module_base_address)
-{
-    std::call_once(g_tier0_hook_once, [&]()
-    {
-        steam_tier0_module = static_cast<HMODULE>(module_base_address);
-        logger.log("Setting up hooks for tier0_s.dll");
+static std::once_flag g_create_process_hook_once;
 
-        FARPROC proc = GetProcAddress(steam_tier0_module, "CreateSimpleProcess");
-        if (proc != nullptr) {
-            g_create_hook = snare_inline_new(reinterpret_cast<void*>(proc), reinterpret_cast<void*>(&hooked_create_simple_process));
-            if (!g_create_hook || snare_inline_install(g_create_hook) < 0) {
-                platform::messagebox::show("Millennium", "Failed to create hook for CreateSimpleProcess", platform::messagebox::error);
-                return;
-            }
+VOID install_create_process_hook()
+{
+    std::call_once(g_create_process_hook_once, [&]()
+    {
+        HMODULE kernelbase = GetModuleHandleW(L"kernelbase.dll");
+        FARPROC cpi_proc = kernelbase ? GetProcAddress(kernelbase, "CreateProcessInternalW") : nullptr;
+        if (!cpi_proc) {
+            HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+            cpi_proc = kernel32 ? GetProcAddress(kernel32, "CreateProcessInternalW") : nullptr;
         }
 
-        {
-            HMODULE kernelbase = GetModuleHandleW(L"kernelbase.dll");
-            FARPROC cpi_proc = kernelbase ? GetProcAddress(kernelbase, "CreateProcessInternalW") : nullptr;
-            if (!cpi_proc) {
-                HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
-                cpi_proc = kernel32 ? GetProcAddress(kernel32, "CreateProcessInternalW") : nullptr;
-            }
-
-            if (cpi_proc) {
-                g_create_process_internal_hook = snare_inline_new(reinterpret_cast<void*>(cpi_proc), reinterpret_cast<void*>(&hooked_create_process_internal_w));
-                if (g_create_process_internal_hook) {
-                    int hook_result = snare_inline_install(g_create_process_internal_hook);
-                    if (hook_result < 0) {
-                        LOG_ERROR("CreateProcessInternalW hook install failed (snare returned {})", hook_result);
-                    } else {
-                        logger.log("CreateProcessInternalW hook installed successfully");
-                    }
+        if (cpi_proc) {
+            g_create_process_internal_hook = snare_inline_new(reinterpret_cast<void*>(cpi_proc), reinterpret_cast<void*>(&hooked_create_process_internal_w));
+            if (g_create_process_internal_hook) {
+                int hook_result = snare_inline_install(g_create_process_internal_hook);
+                if (hook_result < 0) {
+                    LOG_ERROR("CreateProcessInternalW hook install failed (snare returned {})", hook_result);
                 } else {
-                    LOG_ERROR("CreateProcessInternalW hook creation failed (snare_inline_new returned null)");
+                    logger.log("CreateProcessInternalW hook installed successfully");
                 }
             } else {
-                LOG_ERROR("Failed to resolve CreateProcessInternalW from kernelbase.dll or kernel32.dll");
+                LOG_ERROR("CreateProcessInternalW hook creation failed (snare_inline_new returned null)");
             }
+        } else {
+            platform::messagebox::show("Millennium", "Failed to resolve CreateProcessInternalW from kernelbase.dll or kernel32.dll", platform::messagebox::error);
         }
     });
 }
@@ -598,12 +654,6 @@ VOID CALLBACK dll_notification_callback(ULONG notification_reason, PLDR_DLL_NOTI
     if (notification_reason == LDR_DLL_NOTIFICATION_REASON_UNLOADED && base_dll_name == L"steamclient64.dll") {
         logger.log("[dll_notification_callback] Notified that steamclient64.dll has unloaded, handling Steam unload...");
         handle_steam_unload();
-        return;
-    }
-
-    /** hook steam cross platform api (used to hook create proc) */
-    if (notification_reason == LDR_DLL_NOTIFICATION_REASON_LOADED && (base_dll_name == L"tier0_s64.dll" || base_dll_name == L"tier0_s.dll")) {
-        handle_tier0_dll(notification_data->DllBase);
         return;
     }
 }
@@ -675,15 +725,13 @@ void register_dll_notifications()
     LdrRegisterDllNotification(0, dll_notification_callback, nullptr, &g_notification_cookie);
 
     // Check modules that were already loaded before the notification was registered.
-    // handle_tier0_dll is idempotent via std::once_flag, so double-fire is safe.
-    handle_already_loaded(L"tier0_s.dll");
-    handle_already_loaded(L"tier0_s64.dll");
     handle_already_loaded(L"steamui.dll");
+    install_create_process_hook();
 }
 
 /**
  * Called from the background thread. By the time this runs, register_dll_notifications()
- * has already been called from DllMain, so the CreateSimpleProcess hook is guaranteed
+ * has already been called from DllMain, so the CreateProcessInternalW hook is guaranteed
  * to be in place.
  */
 bool initialize_steam_hooks()
@@ -714,11 +762,6 @@ void uninitialize_steam_hooks()
         snare_inline_free(g_rdcw_hook);
         g_rdcw_hook = nullptr;
     }
-    if (g_create_hook) {
-        snare_inline_remove(g_create_hook);
-        snare_inline_free(g_create_hook);
-        g_create_hook = nullptr;
-    }
     if (g_create_process_internal_hook) {
         snare_inline_remove(g_create_process_internal_hook);
         snare_inline_free(g_create_process_internal_hook);
@@ -737,18 +780,13 @@ void uninitialize_steam_hooks()
 
 static snare_inline create_hook;
 
-/**
- * It seems a2, a3 might be a stack allocated struct pointer, but we don't really need them
- * Even if we mistyped them, it doesn't change the actual underlying data being sent in memory.
- * I assume it has something to with working directory &| flags
- */
-extern "C" int hooked_create_simple_process(const char* cmd, unsigned int a2, const char* a3)
+extern "C" int hooked_create_simple_process(const char* commandLine, unsigned char flags, char** environmentBlock, const char* currentDirectory)
 {
-    cmd = Plat_HookedCreateSimpleProcess(cmd);
-    auto orig = reinterpret_cast<int (*)(const char*, unsigned int, const char*)>(create_hook.get_trampoline());
-    int result = orig(cmd, a2, a3);
+    commandLine = Plat_HookedCreateSimpleProcess(commandLine);
+    auto orig = reinterpret_cast<int (*)(const char* commandLine, unsigned char flags, char** environmentBlock, const char* currentDirectory)>(create_hook.get_trampoline());
+    int result = orig(commandLine, flags, environmentBlock, currentDirectory);
 
-    logger.log("[hooked_create_simple_process]: {}", cmd);
+    logger.log("[hooked_create_simple_process]: {}", commandLine);
     return result;
 }
 

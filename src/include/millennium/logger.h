@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "millennium/cmdline_api.h"
 #include "millennium/singleton.h"
 
 #include <array>
@@ -196,49 +197,45 @@ inline std::string format_log_timestamp(uint64_t timestamp_us)
     const time_t sec = static_cast<time_t>(timestamp_us / 1'000'000);
     struct tm t{};
 #ifdef _WIN32
-    localtime_s(&t, &sec);
+    const bool ok = localtime_s(&t, &sec) == 0;
 #else
-    localtime_r(&sec, &t);
+    const bool ok = localtime_r(&sec, &t) != nullptr;
 #endif
+    if (!ok) {
+        return "--:--:--";
+    }
+
     char buf[16];
-    strftime(buf, sizeof(buf), "%H:%M:%S", &t);
+    if (strftime(buf, sizeof(buf), "%H:%M:%S", &t) == 0) {
+        return "--:--:--";
+    }
     return buf;
 }
 
-inline std::vector<plugin_logger*>& get_plugin_logger_mgr()
-{
-    static std::vector<plugin_logger*> loggerList;
-    return loggerList;
-}
+// Return a snapshot so callers can iterate while plugin IPC threads create loggers.
+std::vector<plugin_logger*> get_plugin_logger_mgr();
+plugin_logger& get_or_create_plugin_logger(const std::string& pluginName);
 
 static void add_logger_message(const std::string pluginName, const std::string message, logger_base::log_level level, const bool v2, uint64_t timestamp_us = 0,
                                std::string file = "", int line = 0)
 {
-    const auto add_log = [v2, timestamp_us, &file, line](plugin_logger* logger, const std::string& message, const logger_base::log_level& level)
+    const bool only_buffer = v2 && !CommandLineArguments::has_argument("-dev");
+    const auto add_log = [only_buffer, timestamp_us, &file, line](plugin_logger* logger, const std::string& message, const logger_base::log_level& level)
     {
         switch (level) {
             case logger_base::log_level::info:
-                logger->log(message, v2, timestamp_us, file, line);
+                logger->log(message, only_buffer, timestamp_us, file, line);
                 break;
             case logger_base::log_level::warn:
-                logger->warn(message, v2, timestamp_us, file, line);
+                logger->warn(message, only_buffer, timestamp_us, file, line);
                 break;
             case logger_base::log_level::error:
-                logger->error(message, v2, timestamp_us, file, line);
+                logger->error(message, only_buffer, timestamp_us, file, line);
                 break;
         }
     };
 
-    for (auto logger : get_plugin_logger_mgr()) {
-        if (logger->get_plugin_name(false) == pluginName) {
-            add_log(logger, message, level);
-            return;
-        }
-    }
-
-    plugin_logger* newLogger = new plugin_logger(pluginName);
-    add_log(newLogger, message, level);
-    get_plugin_logger_mgr().push_back(newLogger);
+    add_log(&get_or_create_plugin_logger(pluginName), message, level);
 }
 
 inline void InfoToLogger(const std::string pluginNme, const std::string message, const bool v2, uint64_t timestamp_us = 0, std::string file = "", int line = 0)
@@ -258,16 +255,7 @@ inline void ErrorToLogger(const std::string pluginNme, const std::string message
 
 inline void RawToLogger(const std::string pluginName, const std::string message)
 {
-    for (auto logger : get_plugin_logger_mgr()) {
-        if (logger->get_plugin_name(false) == pluginName) {
-            logger->print(message);
-            return;
-        }
-    }
-
-    plugin_logger* logger = new plugin_logger(pluginName);
-    logger->print(message);
-    get_plugin_logger_mgr().push_back(logger);
+    get_or_create_plugin_logger(pluginName).print(message);
 }
 
 void CleanupLoggers();
