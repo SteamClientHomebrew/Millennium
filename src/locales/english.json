@@ -271,6 +271,7 @@
     "pluginDisableDependentsBody": "{1} can't run without {0}. Disabling it will turn them off too.",
     "pluginDisableDependentsConfirm": "Disable All",
     "dependencyStateDisabled": "Installed, but disabled",
+    "dependencyStateVersionMismatch": "Installed, but the version doesn't match",
     "dependencyStateEnabled": "Installed and enabled",
     "dependencyVersionMin": "min version {0}",
     "dependencyVersionMax": "max version {0}",

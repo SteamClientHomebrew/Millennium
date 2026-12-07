@@ -32,6 +32,7 @@ import { Component } from 'react';
 import { ConfirmModal, DialogButton, DialogControlsSection, joinClassNames, pluginSelf, showModal } from '@steambrew/sdk';
 import { PluginComponent, PluginMetrics, ThemeItem } from '../../types';
 import { formatString, locale } from '../../utils/localization-manager';
+import { ParseDependencySpec } from '../../utils/dependencies';
 import { settingsClasses } from '../../utils/classes';
 import { FaFolderOpen, FaSave, FaStore } from 'react-icons/fa';
 import { PiPlugsFill } from 'react-icons/pi';
@@ -136,18 +137,34 @@ class PluginViewModal extends Component<{}, PluginViewModalState> {
 		this.setState({ plugins, checkedItems, pluginsWithLogs, configurablePluginStore });
 	}
 
-	/** Plugins that declare the given plugin in "requires" and are currently checked. */
+	/** Checked plugins that require the given plugin, directly or through another plugin that would go down with it. */
 	getDependents(pluginName: string) {
-		return (this.state.plugins ?? []).filter((candidate, candidateIndex) => {
-			const requirements = Array.isArray(candidate.data.requires) ? candidate.data.requires : [];
-			return this.state.checkedItems[candidateIndex] && requirements.some((spec) => spec.split('@')[0] === pluginName);
-		});
+		const plugins = this.state.plugins ?? [];
+		const affected = new Set<string>([pluginName]);
+		const dependents: PluginComponent[] = [];
+		let grew = true;
+
+		while (grew) {
+			grew = false;
+
+			plugins.forEach((candidate, candidateIndex) => {
+				if (affected.has(candidate.data.name) || !this.state.checkedItems[candidateIndex]) return;
+
+				const requirements = Array.isArray(candidate.data.requires) ? candidate.data.requires : [];
+				if (!requirements.some((spec) => affected.has(ParseDependencySpec(spec).name))) return;
+
+				affected.add(candidate.data.name);
+				dependents.push(candidate);
+				grew = true;
+			});
+		}
+		return dependents;
 	}
 
-	/** True when the active theme lists the given plugin in its "requires". */
-	isRequiredByActiveTheme(pluginName: string) {
+	/** True when the active theme requires any of the given plugins. */
+	isRequiredByActiveTheme(pluginNames: string[]) {
 		const requirements = Array.isArray(this.state.activeTheme?.data?.requires) ? this.state.activeTheme.data.requires : [];
-		return requirements.some((spec) => spec.split('@')[0] === pluginName);
+		return requirements.some((spec) => pluginNames.includes(ParseDependencySpec(spec).name));
 	}
 
 	handleCheckboxChange(index: number) {
@@ -161,7 +178,7 @@ class PluginViewModal extends Component<{}, PluginViewModalState> {
 		/** Anything that requires this plugin cannot run without it, so turning it off turns
 		    those off too - dependent plugins, and the active theme if it requires it. */
 		const dependents = updated ? [] : this.getDependents(plugin.data.name);
-		const revertsTheme = !updated && this.isRequiredByActiveTheme(plugin.data.name);
+		const revertsTheme = !updated && this.isRequiredByActiveTheme([plugin.data.name, ...dependents.map((dependent) => dependent.data.name)]);
 
 		if (dependents.length || revertsTheme) {
 			const affected = dependents.map((dependent) => dependent.data.common_name ?? dependent.data.name);
@@ -176,7 +193,7 @@ class PluginViewModal extends Component<{}, PluginViewModalState> {
 					strDescription={formatString(locale.pluginDisableDependentsBody, plugin.data.common_name ?? plugin.data.name, affected.join(', '))}
 					strOKButtonText={locale.pluginDisableDependentsConfirm}
 					strCancelButtonText={locale.strNeverMind}
-					onOK={() => this.applyCheckboxChange(index, updated, dependents, revertsTheme)}
+					onOK={() => this.applyCheckboxChange(index, updated, dependents)}
 				/>,
 				pluginSelf.mainWindow,
 				{ bNeverPopOut: false },
@@ -187,14 +204,9 @@ class PluginViewModal extends Component<{}, PluginViewModalState> {
 		this.applyCheckboxChange(index, updated, []);
 	}
 
-	applyCheckboxChange(index: number, updated: boolean, dependents: PluginComponent[], revertsTheme = false) {
+	applyCheckboxChange(index: number, updated: boolean, dependents: PluginComponent[]) {
 		const plugin = this.state.plugins?.[index];
 		if (!plugin) return;
-
-		if (revertsTheme) {
-			backend.themes.setActiveTheme('default');
-			this.setState({ activeTheme: undefined });
-		}
 
 		const changes = [{ plugin, index, enabled: updated }];
 
@@ -222,6 +234,12 @@ class PluginViewModal extends Component<{}, PluginViewModalState> {
 
 	SavePluginChanges() {
 		const onOK = () => {
+			const disabledPlugins = this.state.updatedPlugins.filter((plugin) => !plugin.enabled).map((plugin) => plugin.plugin_name);
+
+			if (this.isRequiredByActiveTheme(disabledPlugins)) {
+				backend.themes.setActiveTheme('default');
+			}
+
 			backend.plugins.togglePlugin(JSON.stringify(this.state.updatedPlugins));
 		};
 

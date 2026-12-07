@@ -31,7 +31,7 @@
 import { ConfirmModal } from '@steambrew/sdk';
 import { InstallerProps, Theme } from '../types';
 import { OnProgressUpdate, RendererProps } from './InstallerProgress';
-import { ResolveDependencies, ShowDependencyWarning } from './PluginInstaller';
+import { HasUnmetDependency, ResolveDependencies, ShowDependencyWarning } from './PluginInstaller';
 import { backend } from '../utils/ffi';
 import { formatString, locale } from '../utils/localization-manager';
 import { ChangeActiveTheme, UIReloadProps } from '../settings/themes/ThemeComponent';
@@ -123,7 +123,7 @@ export const StartThemeInstaller = async (data: any, props: InstallerProps): Pro
 		const dependencies = [...(await ResolveDependencies(declaredRequirements, true)), ...(await ResolveDependencies(declaredDependencies))];
 
 		if (
-			dependencies.some((dependency) => !dependency.enabled) &&
+			HasUnmetDependency(dependencies) &&
 			!(await ShowDependencyWarning(data?.name ?? theme?.name ?? locale.strUnknown, locale.themeDependencyModalBody, dependencies, props))
 		) {
 			return false;

@@ -160,16 +160,16 @@ void head::theme_config_store::change_theme(const std::string& theme_name)
         nlohmann::json skin_json;
         file >> skin_json;
 
-        if (skin_json.contains("requires") && skin_json["requires"].is_array()) {
+        if (m_plugin_manager && skin_json.contains("requires") && skin_json["requires"].is_array()) {
+            std::vector<std::string> specs;
+
             for (const auto& spec : skin_json["requires"]) {
-                if (!spec.is_string()) continue;
+                if (spec.is_string()) specs.push_back(spec.get<std::string>());
+            }
 
-                const auto name = spec.get<std::string>().substr(0, spec.get<std::string>().find('@'));
-
-                if (m_plugin_manager && !m_plugin_manager->is_enabled(name)) {
-                    logger.warn("refusing to apply theme '{}': it requires plugin '{}'", theme_name, name);
-                    return;
-                }
+            for (const auto& name : m_plugin_manager->get_unmet_specs(specs)) {
+                logger.warn("refusing to apply theme '{}': it requires plugin '{}'", theme_name, name);
+                return;
             }
         }
     } catch (const std::exception&) {
@@ -226,14 +226,12 @@ void head::theme_config_store::start_webkit_hook(const nlohmann::json& theme, co
 
     for (const auto& item : cssItems) {
         if (theme["data"].contains(item)) {
-            m_theme_webkit_mgr->add_browser_hook((std::filesystem::path(name) / theme["data"][item].get<std::string>()).generic_string(), ".*",
-                                                 network_hook_ctl::TagTypes::STYLESHEET);
+            m_theme_webkit_mgr->add_browser_hook((std::filesystem::path(name) / theme["data"][item].get<std::string>()).generic_string(), ".*", network_hook_ctl::TagTypes::STYLESHEET);
         }
     }
 
     if (theme["data"].contains("webkitJS")) {
-        m_theme_webkit_mgr->add_browser_hook((std::filesystem::path(name) / theme["data"]["webkitJS"].get<std::string>()).generic_string(), ".*",
-                                             network_hook_ctl::TagTypes::JAVASCRIPT);
+        m_theme_webkit_mgr->add_browser_hook((std::filesystem::path(name) / theme["data"]["webkitJS"].get<std::string>()).generic_string(), ".*", network_hook_ctl::TagTypes::JAVASCRIPT);
     }
 
     m_theme_webkit_mgr->add_conditional_data(theme["data"], name);

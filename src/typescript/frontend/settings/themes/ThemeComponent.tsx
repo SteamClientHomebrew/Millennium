@@ -32,6 +32,7 @@ import { ConfirmModal, DialogButton, Field, IconsModule, joinClassNames, Menu, M
 import { Theme, ThemeItem } from '../../types';
 import { DesktopTooltip, Separator } from '../../components/SteamComponents';
 import { Utils } from '../../utils';
+import { GetUnmetRequirements } from '../../utils/dependencies';
 import { formatString, locale } from '../../utils/localization-manager';
 import { SiKofi } from 'react-icons/si';
 import { Component } from 'react';
@@ -58,16 +59,11 @@ export enum UIReloadProps {
 	Prompt,
 }
 
-/** Plugins a theme declares in "requires" that aren't installed and enabled. */
+/** Plugins a theme declares in "requires" that aren't installed, enabled and in range. */
 const GetUnmetThemeRequirements = async (theme?: Theme): Promise<string[]> => {
-	const requirements = Array.isArray(theme?.requires) ? theme.requires : [];
-	if (!requirements.length) return [];
+	if (!Array.isArray(theme?.requires) || !theme.requires.length) return [];
 
-	const installedPlugins = await backend.plugins.getPlugins();
-
-	return requirements
-		.map((spec) => spec.split('@')[0])
-		.filter((name) => !installedPlugins?.some((installed) => installed?.data?.name === name && installed?.enabled));
+	return GetUnmetRequirements(theme.requires, await backend.plugins.getPlugins());
 };
 
 export const ChangeActiveTheme = async (themeName: string, reloadProps: UIReloadProps, theme?: Theme) => {

@@ -337,6 +337,7 @@ std::string plugin_loader::cdp_generate_shim_module()
     /** Inject frontends in dependency order. Only this local list is sorted; the
      *  enumeration order seen by the settings UI stays untouched. */
     m_plugin_manager->sort_by_dependencies(plugins);
+    m_plugin_manager->remove_unrunnable(plugins);
 
     /** Add the builtin Millennium plugin first so it starts loading before all others */
     script_list.push_back(std::format("{}{}/millennium-frontend.js", m_network_hook_ctl->get_ftp_url(), GetScrambledApiPathToken()));
@@ -1121,27 +1122,16 @@ void plugin_loader::set_plugins_enabled(const std::vector<std::pair<std::string,
     bool should_start_backends = false;
     std::vector<std::string> plugins_to_disable;
 
+    std::vector<std::string> pending_enables;
+
     for (const auto& [name, enabled] : plugins) {
-        /** a plugin that declares "requires" can't run without them, so refuse to enable it.
-            the UI blocks this too; this is the backstop for a hand-edited config. */
         if (enabled) {
-            const auto unmet = m_plugin_manager->get_unmet_requirements(name);
-
-            if (!unmet.empty()) {
-                logger.warn("refusing to enable plugin '{}': it requires {}", name, join_strings(unmet, ", "));
-                m_plugin_manager->set_plugin_enabled(name.c_str(), false);
-                continue;
-            }
-        }
-
-        m_plugin_manager->set_plugin_enabled(name.c_str(), enabled);
-        logger.log("requested to {} plugin [{}]", enabled ? "enable" : "disable", name);
-
-        if (enabled) {
-            should_start_backends = true;
+            pending_enables.push_back(name);
             continue;
         }
 
+        m_plugin_manager->set_plugin_enabled(name.c_str(), false);
+        logger.log("requested to disable plugin [{}]", name);
         plugins_to_disable.push_back(name);
 
         /** plugins that require this one can't run without it, so they go down with it.
@@ -1151,6 +1141,31 @@ void plugin_loader::set_plugins_enabled(const std::vector<std::pair<std::string,
             m_plugin_manager->set_plugin_enabled(dependent.c_str(), false);
             plugins_to_disable.push_back(dependent);
         }
+    }
+
+    /** a plugin that declares "requires" can't run without them, so it is only enabled once they are.
+        repeating until nothing changes lets a plugin and its requirement be enabled in one batch,
+        whatever order they were requested in. the UI blocks the rest too; this covers a hand-edited config. */
+    for (bool progressed = true; progressed && !pending_enables.empty();) {
+        progressed = false;
+
+        for (auto it = pending_enables.begin(); it != pending_enables.end();) {
+            if (!m_plugin_manager->get_unmet_requirements(*it).empty()) {
+                ++it;
+                continue;
+            }
+
+            m_plugin_manager->set_plugin_enabled(it->c_str(), true);
+            logger.log("requested to enable plugin [{}]", *it);
+            should_start_backends = true;
+            it = pending_enables.erase(it);
+            progressed = true;
+        }
+    }
+
+    for (const auto& name : pending_enables) {
+        logger.warn("refusing to enable plugin '{}': it requires {}", name, join_strings(m_plugin_manager->get_unmet_requirements(name), ", "));
+        m_plugin_manager->set_plugin_enabled(name.c_str(), false);
     }
 
     /** destroy all plugins that need to be disabled */

@@ -264,14 +264,6 @@ std::vector<std::string> plugin_manager::get_enabled_plugin_names()
 }
 
 /**
- * @brief Sort a plugin list in place so dependencies come before their dependents.
- *
- * Reads the optional "dependencies" array each v2 plugin declares ("name" or "name@<range>").
- * Without the field this is a no-op and the scan order is kept as is. Cycles, unknown
- * dependency names and unsatisfied version ranges are warned about once and never
- * prevent a plugin from loading.
- */
-/**
  * @brief Read a plugin.json string array, ignoring anything that isn't a string.
  */
 static std::vector<std::string> read_string_array(const nlohmann::json& plugin_json, const char* field)
@@ -317,6 +309,44 @@ static std::vector<std::string> read_dependency_specs(const plugin_manager::plug
     return specs;
 }
 
+/**
+ * @brief The plugin's declared version, or an empty string when it is missing or not a string.
+ */
+static std::string read_plugin_version(const plugin_manager::plugin_t& plugin)
+{
+    const auto version = plugin.plugin_json.find("version");
+    return version != plugin.plugin_json.end() && version->is_string() ? version->get<std::string>() : std::string();
+}
+
+/**
+ * @brief Names of the specs that no plugin in `active` (name -> version) satisfies.
+ */
+static std::vector<std::string> find_unmet_specs(const std::vector<std::string>& specs, const std::map<std::string, std::string>& active)
+{
+    std::vector<std::string> unmet;
+
+    for (const auto& spec : specs) {
+        const auto atPos = spec.find('@');
+        const auto name = spec.substr(0, atPos);
+        const auto range = atPos == std::string::npos ? std::string() : spec.substr(atPos + 1);
+
+        const auto it = active.find(name);
+
+        if (it == active.end() || (!range.empty() && !semver::satisfies(it->second, range))) {
+            unmet.push_back(name);
+        }
+    }
+    return unmet;
+}
+
+/**
+ * @brief Sort a plugin list in place so dependencies come before their dependents.
+ *
+ * Reads the optional "dependencies" array each v2 plugin declares ("name" or "name@<range>").
+ * Without the field this is a no-op and the scan order is kept as is. Cycles, unknown
+ * dependency names and unsatisfied version ranges are warned about once and never
+ * prevent a plugin from loading.
+ */
 void plugin_manager::sort_by_dependencies(std::vector<plugin_t>& plugins)
 {
     bool hasDependencies = false;
@@ -338,7 +368,7 @@ void plugin_manager::sort_by_dependencies(std::vector<plugin_t>& plugins)
      *  instead of repeating it every time the list is sorted. */
     const auto warn_once = [this](const std::string& key, const auto&... args)
     {
-        if (m_logged_dependency_warnings.insert(key).second) {
+        if (this->should_log_once(key)) {
             logger.warn(args...);
         }
     };
@@ -358,7 +388,7 @@ void plugin_manager::sort_by_dependencies(std::vector<plugin_t>& plugins)
                 continue;
             }
 
-            const auto& installedVersion = plugins[it->second].plugin_json.value("version", "");
+            const auto installedVersion = read_plugin_version(plugins[it->second]);
 
             if (!range.empty() && !semver::satisfies(installedVersion, range)) {
                 warn_once(std::format("version:{}:{}", pluginName, spec), "plugin '{}' wants '{}' version {}, but {} is installed", pluginName, dependencyName, range,
@@ -387,10 +417,27 @@ void plugin_manager::sort_by_dependencies(std::vector<plugin_t>& plugins)
     plugins = std::move(sorted);
 }
 
+bool plugin_manager::should_log_once(const std::string& key)
+{
+    std::lock_guard<std::mutex> lock(m_warning_mutex);
+    return m_logged_dependency_warnings.insert(key).second;
+}
+
+std::vector<std::string> plugin_manager::get_unmet_specs(const std::vector<std::string>& specs)
+{
+    std::map<std::string, std::string> active;
+
+    for (const auto& plugin : this->get_all_plugins()) {
+        if (this->is_enabled(plugin.plugin_name)) {
+            active.try_emplace(plugin.plugin_name, read_plugin_version(plugin));
+        }
+    }
+    return find_unmet_specs(specs, active);
+}
+
 std::vector<std::string> plugin_manager::get_unmet_requirements(const std::string& plugin_name)
 {
     const auto plugins = this->get_all_plugins();
-    std::vector<std::string> unmet;
 
     const auto plugin = std::find_if(plugins.begin(), plugins.end(), [&](const auto& candidate)
     {
@@ -398,36 +445,75 @@ std::vector<std::string> plugin_manager::get_unmet_requirements(const std::strin
     });
 
     if (plugin == plugins.end()) {
-        return unmet;
+        return {};
     }
-
-    for (const auto& spec : read_dependency_field(*plugin, "requires")) {
-        const auto name = spec.substr(0, spec.find('@'));
-
-        if (!this->is_enabled(name)) {
-            unmet.push_back(name);
-        }
-    }
-    return unmet;
+    return this->get_unmet_specs(read_dependency_field(*plugin, "requires"));
 }
 
 std::vector<std::string> plugin_manager::get_enabled_dependents(const std::string& plugin_name)
 {
+    const auto plugins = this->get_all_plugins();
+
+    std::set<std::string> affected{ plugin_name };
     std::vector<std::string> dependents;
 
-    for (const auto& plugin : this->get_all_plugins()) {
-        if (!this->is_enabled(plugin.plugin_name)) {
-            continue;
-        }
+    bool grew = true;
+    while (grew) {
+        grew = false;
 
-        for (const auto& spec : read_dependency_field(plugin, "requires")) {
-            if (spec.substr(0, spec.find('@')) == plugin_name) {
-                dependents.push_back(plugin.plugin_name);
-                break;
+        for (const auto& plugin : plugins) {
+            if (affected.count(plugin.plugin_name) || !this->is_enabled(plugin.plugin_name)) {
+                continue;
+            }
+
+            for (const auto& spec : read_dependency_field(plugin, "requires")) {
+                if (affected.count(spec.substr(0, spec.find('@')))) {
+                    affected.insert(plugin.plugin_name);
+                    dependents.push_back(plugin.plugin_name);
+                    grew = true;
+                    break;
+                }
             }
         }
     }
     return dependents;
+}
+
+void plugin_manager::remove_unrunnable(std::vector<plugin_t>& plugins)
+{
+    std::map<std::string, std::string> active;
+
+    for (const auto& plugin : plugins) {
+        if (this->is_enabled(plugin.plugin_name)) {
+            active.try_emplace(plugin.plugin_name, read_plugin_version(plugin));
+        }
+    }
+
+    bool changed = true;
+    while (changed) {
+        changed = false;
+
+        for (auto it = plugins.begin(); it != plugins.end();) {
+            const auto unmet = active.count(it->plugin_name) ? find_unmet_specs(read_dependency_field(*it, "requires"), active) : std::vector<std::string>{};
+
+            if (unmet.empty()) {
+                ++it;
+                continue;
+            }
+
+            if (this->should_log_once(std::format("unrunnable:{}", it->plugin_name))) {
+                std::string unmetNames;
+                for (const auto& name : unmet) {
+                    unmetNames += (unmetNames.empty() ? "" : ", ") + name;
+                }
+                logger.warn("not loading plugin '{}': it requires {}, which is not enabled or not in the required version range", it->plugin_name, unmetNames);
+            }
+
+            active.erase(it->plugin_name);
+            it = plugins.erase(it);
+            changed = true;
+        }
+    }
 }
 
 /**
@@ -443,6 +529,7 @@ std::vector<plugin_manager::plugin_t> plugin_manager::get_enabled_backends()
 {
     auto allPlugins = this->get_all_plugins();
     this->sort_by_dependencies(allPlugins);
+    this->remove_unrunnable(allPlugins);
 
     std::vector<plugin_manager::plugin_t> enabledBackends;
 

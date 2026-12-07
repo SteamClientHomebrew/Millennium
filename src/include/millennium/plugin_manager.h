@@ -32,6 +32,7 @@
 #include "nlohmann/json.hpp" // IWYU pragma: keep
 #include "millennium/types.h"
 #include <filesystem>
+#include <mutex>
 #include <set>
 #include <string>
 #include <vector>
@@ -72,13 +73,24 @@ class plugin_manager
     void sort_by_dependencies(std::vector<plugin_t>& plugins);
 
     /**
+     * @brief Drop enabled plugins whose "requires" are not satisfied by another plugin that stays in the list.
+     * Repeats until stable, so a plugin that needed a dropped plugin is dropped as well.
+     */
+    void remove_unrunnable(std::vector<plugin_t>& plugins);
+
+    /**
+     * @brief Names of the given dependency specs ("name" or "name@<range>") that are not installed, not enabled or outside their version range.
+     */
+    std::vector<std::string> get_unmet_specs(const std::vector<std::string>& specs);
+
+    /**
      * @brief Names of the plugin's required dependencies that are not installed or not enabled.
      * Soft dependencies ("dependencies") are never reported here, only hard ones ("requires").
      */
     std::vector<std::string> get_unmet_requirements(const std::string& plugin_name);
 
     /**
-     * @brief Names of the enabled plugins that declare the given plugin in "requires".
+     * @brief Names of the enabled plugins that require the given plugin, directly or through another dependent.
      */
     std::vector<std::string> get_enabled_dependents(const std::string& plugin_name);
 
@@ -92,5 +104,8 @@ class plugin_manager
     void lint_plugin(json json, std::string pluginName);
     plugin_t get_plugin_internal_metadata(json json, std::filesystem::directory_entry entry);
 
+    bool should_log_once(const std::string& key);
+
+    std::mutex m_warning_mutex;
     std::set<std::string> m_logged_dependency_warnings;
 };

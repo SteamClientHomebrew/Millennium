@@ -35,12 +35,14 @@ import { API_URL, PLUGINS_URL } from '../utils/globals';
 import { backend } from '../utils/ffi';
 import { formatString, locale } from '../utils/localization-manager';
 import { Utils } from '../utils';
+import { ParseDependencySpec, SatisfiesRange } from '../utils/dependencies';
 
 interface DependencyStatus {
 	name: string;
 	range?: string;
 	installed: boolean;
 	enabled: boolean;
+	versionMismatch: boolean;
 	required: boolean;
 }
 
@@ -52,19 +54,24 @@ export const ResolveDependencies = async (dependencies: string[], required = fal
 	return dependencies
 		.filter((spec): spec is string => typeof spec === 'string' && spec.length > 0)
 		.map((spec) => {
-			const atIndex = spec.indexOf('@');
-			const name = atIndex === -1 ? spec : spec.slice(0, atIndex);
-			const range = atIndex === -1 ? undefined : spec.slice(atIndex + 1);
+			const { name, range } = ParseDependencySpec(spec);
 			const plugin = installedPlugins?.find((installed) => installed?.data?.name === name);
+			const versionMismatch = !!plugin && !!range && !SatisfiesRange(plugin.data?.version ?? '', range);
 
-			return { name, range, installed: !!plugin, enabled: !!plugin?.enabled, required };
+			return { name, range, installed: !!plugin, enabled: !!plugin?.enabled, versionMismatch, required };
 		});
 };
 
-const DependencyStateLabel = (dependency: DependencyStatus): string => {
-	if (dependency.enabled) return locale.dependencyStateEnabled;
+const IsDependencyMet = (dependency: DependencyStatus): boolean => dependency.enabled && !dependency.versionMismatch;
 
-	const state = dependency.installed ? locale.dependencyStateDisabled : locale.dependencyStateMissing;
+const DependencyStateLabel = (dependency: DependencyStatus): string => {
+	if (IsDependencyMet(dependency)) return locale.dependencyStateEnabled;
+
+	const state = dependency.versionMismatch
+		? locale.dependencyStateVersionMismatch
+		: dependency.installed
+			? locale.dependencyStateDisabled
+			: locale.dependencyStateMissing;
 	return dependency.required ? formatString(locale.dependencyStateRequired, state) : state;
 };
 
@@ -77,6 +84,8 @@ const DependencyVersionLabel = (range: string): string => {
 	if (range.startsWith('<')) return formatString(locale.dependencyVersionOlderThan, range.slice(1));
 	return formatString(locale.dependencyVersionExact, range.replace(/^=/, ''));
 };
+
+export const HasUnmetDependency = (dependencies: DependencyStatus[]): boolean => dependencies.some((dependency) => !IsDependencyMet(dependency));
 
 export const ShowDependencyWarning = (displayName: string, body: string, dependencies: DependencyStatus[], props: InstallerProps): Promise<boolean> => {
 	return new Promise((resolve) => {
@@ -171,7 +180,7 @@ export const StartPluginInstaller = async (data: any, props: InstallerProps): Pr
 
 		/** the dialog lists every dependency with its state, but only appears when at least one is unmet */
 		if (
-			dependencies.some((dependency) => !dependency.enabled) &&
+			HasUnmetDependency(dependencies) &&
 			!(await ShowDependencyWarning(data?.pluginJson?.common_name ?? pluginName, locale.dependencyModalBody, dependencies, props))
 		) {
 			return false;
