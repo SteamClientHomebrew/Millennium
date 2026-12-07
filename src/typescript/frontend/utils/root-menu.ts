@@ -29,14 +29,50 @@
  */
 
 import { afterPatch, findInReactTree, getReactRoot } from '@steambrew/sdk';
-import { RenderSettingsModal } from '../settings';
+import { RenderSettingsModal, addRootMenuItems } from '../settings';
 
-export function PatchRootMenu() {
+const ROOT_MENU_WRAPPER = 'RootMenuContent';
+
+let wrapperRegistered = false;
+
+export function RegisterRootMenuWrapper(): boolean {
+	const registry = (window as any).__millennium_registry;
+	if (!registry?.register || !registry.available?.[ROOT_MENU_WRAPPER]) return false;
+
+	registry.register(ROOT_MENU_WRAPPER, (original: (...args: any[]) => any, ...args: any[]) => {
+		const ret = original(...args);
+		addRootMenuItems(ret);
+		return ret;
+	});
+	wrapperRegistered = true;
+	return true;
+}
+
+const PATCH_RETRY_INTERVAL_MS = 250;
+const PATCH_RETRY_ATTEMPTS = 40;
+
+const patchedMenuContent = new WeakSet<object>();
+
+function patchSteamRootMenu(): boolean {
 	const steamRootMenu = findInReactTree(getReactRoot(document.getElementById('root') as any), (m) => {
 		return m?.pendingProps?.title === 'Steam' && m?.pendingProps?.menuContent;
 	});
 
-	if (steamRootMenu?.pendingProps?.menuContent) {
-		afterPatch(steamRootMenu.pendingProps.menuContent, 'type', RenderSettingsModal);
+	const menuContent = steamRootMenu?.pendingProps?.menuContent;
+	if (!menuContent) return false;
+
+	if (!patchedMenuContent.has(menuContent)) {
+		patchedMenuContent.add(menuContent);
+		afterPatch(menuContent, 'type', RenderSettingsModal);
 	}
+	return true;
+}
+
+export function PatchRootMenu() {
+	if (wrapperRegistered || patchSteamRootMenu()) return;
+
+	let attempts = 0;
+	const timer = setInterval(() => {
+		if (patchSteamRootMenu() || ++attempts >= PATCH_RETRY_ATTEMPTS) clearInterval(timer);
+	}, PATCH_RETRY_INTERVAL_MS);
 }
