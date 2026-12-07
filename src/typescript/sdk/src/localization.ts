@@ -63,17 +63,31 @@ window.MILLENNIUM_PLUGIN_DEPENDENCIES ??= {};
 /** Steam's language for this session. Resolved once, English until it arrives. */
 let _language = FALLBACK_LANGUAGE;
 
+const LANGUAGE_RETRY_ATTEMPTS = 10;
+const LANGUAGE_RETRY_DELAY_MS = 500;
+
 const _resolveLanguage = (async () => {
-	try {
-		const language = await (window as any).SteamClient?.Settings?.GetCurrentLanguage?.();
-		if (typeof language === 'string' && language.length) {
-			_language = language;
-			window.dispatchEvent(new CustomEvent(LOCALE_UPDATED_EVENT, { detail: { language } }));
+	for (let attempt = 0; attempt < LANGUAGE_RETRY_ATTEMPTS; attempt++) {
+		const getCurrentLanguage = (window as any).SteamClient?.Settings?.GetCurrentLanguage;
+
+		if (typeof getCurrentLanguage === 'function') {
+			try {
+				const language = await getCurrentLanguage.call((window as any).SteamClient.Settings);
+				if (typeof language === 'string' && language.length) {
+					_language = language;
+					window.dispatchEvent(new CustomEvent(LOCALE_UPDATED_EVENT, { detail: { language } }));
+				}
+			} catch {
+				/* keep the fallback, a missing language is not worth failing over */
+			}
+			return;
 		}
-	} catch {
-		/* keep the fallback, a missing language is not worth failing over */
+
+		await new Promise((resolve) => setTimeout(resolve, LANGUAGE_RETRY_DELAY_MS));
 	}
 })();
+
+const isUnsafeKey = (key: string): boolean => key === '__proto__' || key === 'constructor' || key === 'prototype';
 
 /** Replaces {0}, {1}, ... with the given arguments, leaving unmatched ones alone. */
 const format = (template: string, args: string[]): string => template.replace(/{(\d+)}/g, (match, index) => args[index] ?? match);
@@ -136,6 +150,9 @@ export function useLocalization(pluginName: string): Localization;
 export function useLocalization(pluginName?: string): Localization {
 	const React = (window as any).SP_REACT;
 	const name = pluginName ?? '';
+
+	if (!React) return getLocalization(name);
+
 	const [, setRevision] = React.useState(0);
 
 	React.useEffect(() => {
@@ -175,9 +192,15 @@ export function contributeLocale(a: string, b: string, c: string | Record<string
 	const [caller, targetPlugin, language, strings] = d !== undefined ? [a, b, c as string, d] : ['', a, b, c as Record<string, string>];
 
 	if (!targetPlugin || !language || typeof strings !== 'object' || strings === null) return;
+	if (isUnsafeKey(targetPlugin) || isUnsafeKey(language)) return;
+
+	if (!caller) {
+		console.error(`[Millennium] contributeLocale('${targetPlugin}') was called without a plugin name. Import it from the Millennium SDK and call it directly.`);
+		return;
+	}
 
 	/** a plugin translates what it declares and nothing else */
-	if (caller && !(window.MILLENNIUM_PLUGIN_DEPENDENCIES[caller] ?? []).includes(targetPlugin)) {
+	if (!(window.MILLENNIUM_PLUGIN_DEPENDENCIES[caller] ?? []).includes(targetPlugin)) {
 		console.error(`[Millennium] '${caller}' tried to translate '${targetPlugin}', which it doesn't declare in its manifest.`);
 		return;
 	}

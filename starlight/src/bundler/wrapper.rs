@@ -84,8 +84,6 @@ pub fn wrap(
     let shim = SHIM_JS
         .replace("__IS_CLIENT__", if is_client { "true" } else { "false" })
         .replace("__PLUGIN_NAME__", &plugin_name_json)
-        .replace("__LOCALES__", locales_json)
-        .replace("__DEPENDENCIES__", dependencies_json)
         .replace("__FFI_STUBS__;", &ffi_stubs)
         .replace("__FRONTEND_PROXY__;", &frontend_proxy)
         .replace("__INSPECT_POLYFILL__;", INSPECT_POLYFILL_JS)
@@ -99,12 +97,13 @@ pub fn wrap(
     let bundle_pos = shim
         .find(bundle_placeholder)
         .expect("shim.js missing __BUNDLE__");
-    let before = &shim[..bundle_pos];
+    let user_content = [("__LOCALES__", locales_json), ("__DEPENDENCIES__", dependencies_json)];
+    let before = &substitute_once(&shim[..bundle_pos], &user_content);
 
     let iife_line_offset = before.bytes().filter(|&b| b == b'\n').count() as u32;
     let iife_col_offset = (before.len() - before.rfind('\n').map_or(0, |p| p + 1)) as u32;
 
-    let after = &shim[bundle_pos + bundle_placeholder.len()..];
+    let after = &substitute_once(&shim[bundle_pos + bundle_placeholder.len()..], &user_content);
     let sourcemap_comment = match source_map_url {
         Some(url) => format!("\n//# sourceMappingURL={url}"),
         None => String::new(),
@@ -112,6 +111,24 @@ pub fn wrap(
 
     let full = format!("{before}{iife_expr}{after}{sourcemap_comment}\n");
     (full, iife_line_offset, iife_col_offset)
+}
+
+fn substitute_once(template: &str, replacements: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+
+    while let Some((pos, placeholder, value)) = replacements
+        .iter()
+        .filter_map(|(placeholder, value)| rest.find(placeholder).map(|pos| (pos, *placeholder, *value)))
+        .min_by_key(|(pos, _, _)| *pos)
+    {
+        out.push_str(&rest[..pos]);
+        out.push_str(value);
+        rest = &rest[pos + placeholder.len()..];
+    }
+
+    out.push_str(rest);
+    out
 }
 
 fn extract_iife(code: &str) -> &str {
@@ -186,6 +203,30 @@ mod tests {
                 r#"(window.MILLENNIUM_PLUGIN_DEPENDENCIES ||= {})[pluginName] = ["some-plugin"];"#
             ),
             "declared dependencies missing from the wrapper"
+        );
+    }
+
+    #[test]
+    fn plugin_text_is_never_treated_as_a_placeholder() {
+        let bundle = "(function() { return {}; })()";
+        let locales = r#"{"english":{"a":"__BUNDLE__","b":"__DEPENDENCIES__","c":"__FFI_STUBS__;","d":"__PLUGIN_NAME__"}}"#;
+        let (out, line_offset, _) = wrap(
+            bundle,
+            "test",
+            true,
+            None,
+            &default_inspect(),
+            &[],
+            locales,
+            r#"["__LOCALES__"]"#,
+        );
+
+        assert!(out.contains(&format!("[pluginName] = {locales};")));
+        assert!(out.contains(r#"[pluginName] = ["__LOCALES__"];"#));
+        assert_eq!(
+            out.lines().nth(line_offset as usize).map(|l| l.contains("function() { return {}; }")),
+            Some(true),
+            "bundle landed on a different line than the reported offset"
         );
     }
 
