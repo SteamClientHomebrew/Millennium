@@ -87,6 +87,8 @@ pub fn pack(
             .map(|b| b.entry.clone())
             .unwrap_or_default(),
         source_commit: source_commit.unwrap_or_default().to_string(),
+        requires: cfg.plugin.requires.clone(),
+        dependencies: cfg.plugin.dependencies.clone(),
     };
     let metadata_blob = rmp_serde::to_vec_named(&metadata)
         .map_err(|e| anyhow::anyhow!("msgpack serialization failed: {}", e))?;
@@ -117,6 +119,15 @@ pub fn pack(
         }
         raw_sections.push((SECTION_BACKEND, serialize_sub_entries(&entries)));
     }
+
+    /* a plugin may only translate plugins it declares, so the ids travel with the bundle */
+    let declared_dependencies: Vec<String> = cfg
+        .plugin
+        .requires
+        .iter()
+        .chain(cfg.plugin.dependencies.iter())
+        .map(|spec| spec.split('@').next().unwrap_or(spec).to_string())
+        .collect();
 
     if let Some(frontend_cfg) = &cfg.frontend {
         let (map_disk_path, map_url) = if mode == BuildMode::Debug {
@@ -150,6 +161,7 @@ pub fn pack(
             &cfg.inspect,
             outro,
             &lua_ffi_names,
+            &declared_dependencies,
         )?;
 
         if !ffi_exposed.is_empty() {
@@ -213,6 +225,7 @@ pub fn pack(
             &cfg.inspect,
             None,
             &lua_ffi_names,
+            &declared_dependencies,
         )?;
 
         if let (Some(path), false) = (&map_disk_path, map_bytes.is_empty()) {

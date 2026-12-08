@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
       publish_packages:
-        description: "Publish to AUR and Nix?"
+        description: "Publish to AUR?"
         type: boolean
         default: false
 
@@ -434,15 +434,6 @@ jobs:
           git commit -m "Update PKGBUILD for release v${{ needs.prepare.outputs.version }}" || true
           git push origin ${{ github.ref_name }}
           echo "updated_sha=$(git rev-parse HEAD)" >> $GITHUB_OUTPUT
-
-  update-nix:
-    needs: [prepare, update-pkgbuild]
-    if: ${{ inputs.publish_packages == true }}
-    uses: ./.github/workflows/update-nix.yml
-    secrets: inherit
-    with:
-      version: ${{ needs.prepare.outputs.version }}
-      ref: ${{ needs.update-pkgbuild.outputs.updated_sha }}
 
   publish-aur:
     needs: update-pkgbuild

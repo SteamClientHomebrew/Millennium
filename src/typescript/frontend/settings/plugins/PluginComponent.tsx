@@ -38,6 +38,7 @@ import { Utils } from '../../utils';
 import { backend } from '../../utils/ffi';
 import { formatString, locale } from '../../utils/localization-manager';
 import { showPluginCrashModal } from '../../components/PluginCrashModal';
+import { GetUnmetRequirements, IsRequirementMet, ParseDependencySpec } from '../../utils/dependencies';
 import { FiCpu } from 'react-icons/fi';
 import { FaMemory } from 'react-icons/fa';
 
@@ -155,7 +156,23 @@ export class RenderPluginComponent extends Component<PluginComponentProps, Rende
 	}
 
 	getTooltipContent() {
-		const { plugin, hasErrors, hasWarnings, isLegacy } = this.props;
+		const { plugin, hasErrors, hasWarnings, isLegacy, isEnabled } = this.props;
+
+		const unmetRequirements = GetUnmetRequirements(plugin.data.requires, this.props.allPlugins);
+
+		if (!isEnabled && unmetRequirements.length) {
+			return {
+				type: TooltipType.Warning,
+				content: (
+					<DesktopTooltip
+						toolTipContent={formatString(locale.pluginRequirementsTooltip, unmetRequirements.join(', '))}
+						direction="top"
+					>
+						<IconsModule.ExclamationPoint color="#ffc82c" />
+					</DesktopTooltip>
+				),
+			};
+		}
 
 		if (isLegacy) {
 			return {
@@ -213,6 +230,12 @@ export class RenderPluginComponent extends Component<PluginComponentProps, Rende
 
 		const showMetrics = isEnabled && metrics && metrics.rss_bytes > 0;
 
+		const requirements = Array.isArray(plugin.data.requires) ? plugin.data.requires : [];
+		const dependencies = [...requirements, ...(Array.isArray(plugin.data.dependencies) ? plugin.data.dependencies : [])];
+
+		/** a plugin that declares "requires" cannot be enabled until they are */
+		const unmetRequirements = GetUnmetRequirements(requirements, this.props.allPlugins);
+
 		return (
 			<Field
 				key={index}
@@ -222,6 +245,20 @@ export class RenderPluginComponent extends Component<PluginComponentProps, Rende
 						{plugin.data.version && (
 							<div className="MillenniumItem_Version">
 								<span>v{plugin.data.version}</span>
+							</div>
+						)}
+						{dependencies.length > 0 && (
+							<div className="MillenniumPlugins_Dependencies">
+								{dependencies.map((spec) => {
+									const { name } = ParseDependencySpec(spec);
+									const met = IsRequirementMet(spec, this.props.allPlugins);
+									return (
+										<span key={name}>
+											<b className={met ? 'MillenniumDependency_Met' : 'MillenniumDependency_Unmet'}>{met ? '✓' : '✕'}</b>
+											{name}
+										</span>
+									);
+								})}
 							</div>
 						)}
 						{showMetrics && (
@@ -249,7 +286,7 @@ export class RenderPluginComponent extends Component<PluginComponentProps, Rende
 			>
 				<Toggle
 					key={plugin.data.name}
-					disabled={plugin.data.name === 'core' || this.props.isLegacy}
+					disabled={plugin.data.name === 'core' || this.props.isLegacy || (!isEnabled && unmetRequirements.length > 0)}
 					value={this.props.isLegacy ? false : isEnabled}
 					onChange={() => onSelectionChange(index)}
 				/>
