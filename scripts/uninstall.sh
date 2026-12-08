@@ -166,6 +166,9 @@ main() {
         log "  ${CONFIG_DIR}"
         log "  ${DATA_DIR}  (plugins)"
         log "  ${STATE_DIR}  (logs)"
+        for steam_dir in "${steam_dirs[@]}"; do
+            log "  ${steam_dir}/millennium  (themes)"
+        done
     else
         log "\nYour settings, plugins and logs will be kept. Use --purge to remove them as well."
     fi
@@ -186,6 +189,9 @@ main() {
         remove_path "${CONFIG_DIR}"
         remove_path "${DATA_DIR}"
         remove_path "${STATE_DIR}"
+        for steam_dir in "${steam_dirs[@]}"; do
+            remove_path "${steam_dir}/millennium"
+        done
     fi
 
     log "done.\n"
