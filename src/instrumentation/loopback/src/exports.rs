@@ -285,6 +285,12 @@ pub fn patch(name: &str, content: &[u8]) -> (Vec<u8>, usize) {
     let Ok(text) = std::str::from_utf8(content) else {
         return (content.to_vec(), 0);
     };
+    if !has_esm_exports(text) {
+        if let Some(patched) = wrappers::patch_webpack_root_menu(text) {
+            log::info!("{}: wrapping the Steam root menu content", name);
+            return (patched.into_bytes(), 1);
+        }
+    }
     if !has_candidate(text) && !has_esm_exports(text) {
         return (content.to_vec(), 0);
     }

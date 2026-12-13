@@ -51,6 +51,9 @@ declare global {
 }
 
 const SETTINGS_TAB_KEY = 'millennium-settings-tab';
+const SETTINGS_ROUTE_PREFIX = '/millennium/settings';
+
+const isSettingsRoute = (route: unknown): route is string => typeof route === 'string' && route.startsWith(SETTINGS_ROUTE_PREFIX);
 const SETTINGS_RETURN_KEY = 'millennium-return-to-settings';
 const SETTINGS_ORIGINAL_START_PAGE_KEY = 'millennium-original-start-page';
 
@@ -73,7 +76,7 @@ export function handleSettingsReturnNavigation(): boolean {
 	}
 
 	const savedTab = sessionStorage.getItem(SETTINGS_TAB_KEY);
-	Navigation.Navigate(savedTab || '/millennium/settings');
+	Navigation.Navigate(isSettingsRoute(savedTab) ? savedTab : SETTINGS_ROUTE_PREFIX);
 	return true;
 }
 
@@ -202,7 +205,7 @@ export function MillenniumSettings() {
 					{...(currentPage ? { page: currentPage } : {})}
 					onPageRequested={(page: string) => {
 						setCurrentPage(page);
-						sessionStorage.setItem(SETTINGS_TAB_KEY, page);
+						if (isSettingsRoute(page)) sessionStorage.setItem(SETTINGS_TAB_KEY, page);
 					}}
 				/>
 			</UpdateContextProvider>

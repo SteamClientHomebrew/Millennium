@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 const ORIGINAL_SUFFIX: &str = "__millennium_original";
 const MIN_REACT_HOOK_USES: usize = 10;
 const MAX_ROUTER_SOURCE: usize = 20_000;
+const WEBPACK_MODULE_WINDOW: usize = 400_000;
 
 pub const DESKTOP_ROUTER: &str = "DesktopRouter";
 pub const ROOT_MENU_CONTENT: &str = "RootMenuContent";
@@ -148,15 +149,104 @@ pub fn find(program: &Program, text: &str) -> Vec<Wrapper> {
     all
 }
 
-fn registry_prelude() -> String {
+fn webpack_root_menu_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| {
+        Regex::new(r#"title:(?:`Steam`|"Steam"),menuContent:\(0,[\w$]+\.jsxs?\)\(([\w$]+),"#).expect("webpack root menu pattern must compile")
+    })
+}
+
+fn webpack_module_header_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| Regex::new(r"[,{]\d{2,7}:\(\(?[\w$]+,[\w$]+,([\w$]+)\)=>\{").expect("webpack module header pattern must compile"))
+}
+
+fn webpack_react_hook_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| Regex::new(r"([\w$]+)\.use(?:State|Callback|Effect|LayoutEffect|Memo|Ref|Context)\(").expect("webpack react hook pattern must compile"))
+}
+
+fn react_alias_in_module(text: &str, position: usize) -> Option<String> {
+    let mut window_start = position.saturating_sub(WEBPACK_MODULE_WINDOW);
+    while !text.is_char_boundary(window_start) {
+        window_start += 1;
+    }
+    let window = &text[window_start..position];
+    let header = webpack_module_header_pattern().captures_iter(window).last()?;
+    let require = header.get(1)?.as_str();
+    let body = &window[header.get(0)?.start()..];
+
+    let declaration = Regex::new(&format!(r"[,;{{ ]([\w$]+)={}\(\d+\)", regex::escape(require))).ok()?;
+    let declared: HashSet<&str> = declaration.captures_iter(body).filter_map(|capture| capture.get(1)).map(|alias| alias.as_str()).collect();
+
+    let mut uses: HashMap<&str, usize> = HashMap::new();
+    for capture in webpack_react_hook_pattern().captures_iter(body) {
+        if let Some(alias) = capture.get(1).map(|alias| alias.as_str()).filter(|alias| declared.contains(alias)) {
+            *uses.entry(alias).or_default() += 1;
+        }
+    }
+
+    let best = uses.values().copied().max()?;
+    let mut leaders = uses.into_iter().filter(|(_, count)| *count == best).map(|(alias, _)| alias);
+    let alias = leaders.next()?;
+    if leaders.next().is_some() {
+        return None;
+    }
+    Some(alias.to_string())
+}
+
+pub fn patch_webpack_root_menu(text: &str) -> Option<String> {
+    if !text.contains("menuContent:") {
+        return None;
+    }
+
+    let mut matches = webpack_root_menu_pattern().captures_iter(text);
+    let capture = matches.next()?;
+    if matches.next().is_some() {
+        log::warn!("webpack root menu matched more than once, not wrapping");
+        return None;
+    }
+    let binding = capture.get(1)?;
+    let react = react_alias_in_module(text, binding.start())?;
+
+    let mut out = String::with_capacity(text.len() + 1024);
+    out.push_str(&webpack_prelude());
+    out.push_str(&text[..binding.start()]);
+    out.push_str(&format!("__millennium_wrap_component(\"{}\",{},{})", ROOT_MENU_CONTENT, binding.as_str(), react));
+    out.push_str(&text[binding.end()..]);
+    Some(out)
+}
+
+fn webpack_prelude() -> String {
+    let mut prelude = registry_core();
+    prelude.push_str(concat!(
+        "globalThis.__millennium_wrap_component??=(()=>{const r=globalThis.__millennium_registry;",
+        "const subscribe=l=>(r.listeners.add(l),()=>r.listeners.delete(l));const snapshot=()=>r.version;const cache=new Map();",
+        "return(key,original,react)=>{const hit=cache.get(key);if(hit&&hit.original===original)return hit.wrapped;",
+        "const wrapped=function(...a){react.useSyncExternalStore(subscribe,snapshot);",
+        "const w=r.wrappers[key];return w?w(original,...a):original(...a)};",
+        "cache.set(key,{original,wrapped});return wrapped}})();"
+    ));
+    prelude.push_str(&format!("globalThis.__millennium_registry.available.{}=true;\n", ROOT_MENU_CONTENT));
+    prelude
+}
+
+fn registry_core() -> String {
     concat!(
         "globalThis.__millennium_registry??=(()=>{const r={version:0,listeners:new Set(),wrappers:{},available:{}};",
         "r.register=(n,f)=>{if(f)r.wrappers[n]=f;else delete r.wrappers[n];r.version++;r.listeners.forEach(l=>l())};",
-        "return r})();",
-        "const __millennium_subscribe=l=>(globalThis.__millennium_registry.listeners.add(l),()=>globalThis.__millennium_registry.listeners.delete(l));",
-        "const __millennium_snapshot=()=>globalThis.__millennium_registry.version;"
+        "return r})();"
     )
     .to_string()
+}
+
+fn registry_prelude() -> String {
+    let mut prelude = registry_core();
+    prelude.push_str(concat!(
+        "const __millennium_subscribe=l=>(globalThis.__millennium_registry.listeners.add(l),()=>globalThis.__millennium_registry.listeners.delete(l));",
+        "const __millennium_snapshot=()=>globalThis.__millennium_registry.version;"
+    ));
+    prelude
 }
 
 fn wrapper_function(wrapper: &Wrapper, react: &str) -> String {
@@ -356,5 +446,47 @@ mod tests {
             wrapped_files += 1;
         }
         assert_eq!(wrapped_files, 1);
+    }
+
+    const WEBPACK_MENU: &str = "({11:((we,_,t)=>{const a=t(11),d=t(22),e=t(33);const pe=Sr=>{return d.useCallback(()=>1,[])},fe=q=>q;const Y=Sr=>(0,e.jsx)(fe,{title:\"Steam\",menuContent:(0,e.jsx)(pe,{bOSX:1}),children:2});})});";
+
+    #[test]
+    fn wraps_the_webpack_root_menu_at_the_call_site() {
+        let out = patch_webpack_root_menu(WEBPACK_MENU).expect("should patch");
+        assert!(out.contains("menuContent:(0,e.jsx)(__millennium_wrap_component(\"RootMenuContent\",pe,d),{bOSX:1})"));
+        assert!(out.starts_with("globalThis.__millennium_registry??="));
+        assert!(out.contains("globalThis.__millennium_registry.available.RootMenuContent=true;"));
+        assert_parses(&out);
+    }
+
+    #[test]
+    fn leaves_the_webpack_bundle_alone_when_the_root_menu_matches_twice() {
+        let doubled = format!("{}{}", WEBPACK_MENU, WEBPACK_MENU);
+        assert!(patch_webpack_root_menu(&doubled).is_none());
+    }
+
+    #[test]
+    fn leaves_the_webpack_bundle_alone_without_a_react_alias_nearby() {
+        let source = "({11:((we,_,t)=>{const e=t(33);const Y=Sr=>(0,e.jsx)(fe,{title:\"Steam\",menuContent:(0,e.jsx)(pe,{bOSX:1}),children:2});})});";
+        assert!(patch_webpack_root_menu(source).is_none());
+    }
+
+    #[test]
+    fn ignores_other_menus() {
+        let source = "({11:((we,_,t)=>{const d=t(22);d.useState(1);d.useState(2);const Y=Sr=>(0,e.jsx)(fe,{title:\"View\",menuContent:(0,e.jsx)(ht,{bOSX:1})});})});";
+        assert!(patch_webpack_root_menu(source).is_none());
+    }
+
+    #[test]
+    fn patches_the_real_stable_bundle() {
+        let Ok(dir) = std::env::var("MILLENNIUM_STABLE_STEAMUI_DIR") else { return };
+        let text = std::fs::read_to_string(std::path::Path::new(&dir).join("sp.js")).unwrap();
+        let started = std::time::Instant::now();
+        let out = patch_webpack_root_menu(&text).expect("sp.js should be patched");
+        println!("patched sp.js in {} ms, +{} bytes", started.elapsed().as_millis(), out.len() - text.len());
+        let marker = "__millennium_wrap_component(\"RootMenuContent\",";
+        let at = out.find(marker).unwrap();
+        println!("{}", &out[at - 60..at + 90]);
+        assert_parses(&out);
     }
 }

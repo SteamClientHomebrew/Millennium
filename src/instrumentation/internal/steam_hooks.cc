@@ -66,6 +66,7 @@ static HANDLE g_lb_child_read = INVALID_HANDLE_VALUE;
 static HANDLE g_lb_child_write = INVALID_HANDLE_VALUE;
 static std::thread g_pipe_drain_thread;
 static std::atomic<bool> g_pipe_drain_stop{ false };
+static std::mutex g_pipe_drain_mutex;
 #elif __linux__
 int g_cdp_pipe_read_fd = -1;
 int g_cdp_pipe_write_fd = -1;
@@ -210,7 +211,7 @@ cleanup:
 #endif /* __linux__ */
 
 #ifdef _WIN32
-void stop_pipe_drain()
+static void stop_pipe_drain_locked()
 {
     g_pipe_drain_stop = true;
     if (g_pipe_drain_thread.joinable()) {
@@ -237,6 +238,12 @@ void stop_pipe_drain()
             g_pipe_drain_thread.join();
         }
     }
+}
+
+void stop_pipe_drain()
+{
+    std::lock_guard<std::mutex> lock(g_pipe_drain_mutex);
+    stop_pipe_drain_locked();
 }
 #endif
 
@@ -346,20 +353,20 @@ const char* Plat_HookedCreateSimpleProcess(const char* cmd, bool* matched = null
             logger.log("CDP pipes created (child read={}, child write={}, parent read={}, parent write={})", reinterpret_cast<uintptr_t>(hChildRead),
                        reinterpret_cast<uintptr_t>(hChildWrite), reinterpret_cast<uintptr_t>(hParentRead), reinterpret_cast<uintptr_t>(hParentWrite));
 
-            g_pipe_drain_stop = false;
-            g_pipe_drain_thread = std::thread([hRead = hParentRead]()
             {
-                char buf[4096];
-                DWORD bytesRead = 0;
-                while (!g_pipe_drain_stop.load(std::memory_order_acquire)) {
-                    BOOL ok = ReadFile(hRead, buf, sizeof(buf), &bytesRead, nullptr);
-                    if (!ok) {
-                        DWORD err = GetLastError();
-                        if (err == ERROR_BROKEN_PIPE || err == ERROR_INVALID_HANDLE || err == ERROR_OPERATION_ABORTED) break;
+                std::lock_guard<std::mutex> drain_lock(g_pipe_drain_mutex);
+                stop_pipe_drain_locked();
+                g_pipe_drain_stop = false;
+                g_pipe_drain_thread = std::thread([hRead = hParentRead]()
+                {
+                    char buf[4096];
+                    DWORD bytesRead = 0;
+                    while (!g_pipe_drain_stop.load(std::memory_order_acquire)) {
+                        if (!ReadFile(hRead, buf, sizeof(buf), &bytesRead, nullptr)) break;
                     }
-                }
-                logger.log("CDP pipe drain thread exited.");
-            });
+                    logger.log("CDP pipe drain thread exited.");
+                });
+            }
 
             {
                 std::lock_guard<std::mutex> lock(g_cdp_pipe_mutex);

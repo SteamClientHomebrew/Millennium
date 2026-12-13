@@ -39,19 +39,24 @@ export function IconButton(props: IconButtonProps) {
 	const iconComp = IconsModule[name as keyof typeof IconsModule] ?? 'span';
 	const icon = createElement(iconComp as React.ElementType);
 
-	const Button = () => (
+	/**
+	 * An element, not a component declared in here: a component declared during render is a new type on every
+	 * render, so React would unmount and remount the button each time the parent re-renders. Anything anchored
+	 * to the old node, such as a context menu, is then left pointing at a detached element.
+	 */
+	const button = (
 		<DialogButton className={className} disabled={disabled} onClick={onClick} data-icon-name={name}>
 			{icon}
 		</DialogButton>
 	);
 
 	if (!tooltip) {
-		return <Button />;
+		return button;
 	}
 
 	return (
 		<DesktopTooltip toolTipContent={tooltip}>
-			<Button />
+			{button}
 		</DesktopTooltip>
 	);
 }
@@ -62,7 +67,8 @@ export function IconButtonWithText(props: IconButtonWithTextProps) {
 	const iconComp = IconsModule[name as keyof typeof IconsModule] ?? 'span';
 	const icon = createElement(iconComp as React.ElementType);
 
-	const Button = () => (
+	/** An element, not a component: see IconButton above. */
+	const button = (
 		<DialogButton className={className} disabled={disabled} onClick={onClick} data-icon-name={name}>
             {icon}
 			{text}
@@ -70,12 +76,12 @@ export function IconButtonWithText(props: IconButtonWithTextProps) {
 	);
 
 	if (!tooltip) {
-		return <Button />;
+		return button;
 	}
 
 	return (
 		<DesktopTooltip toolTipContent={tooltip}>
-			<Button />
+			{button}
 		</DesktopTooltip>
 	);
 }

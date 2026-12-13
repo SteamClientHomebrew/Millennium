@@ -153,6 +153,29 @@ nlohmann::json head::theme_config_store::get_config()
 
 void head::theme_config_store::change_theme(const std::string& theme_name)
 {
+    /** a theme that requires plugins can't be applied without them, the same way a plugin
+        that requires others can't be enabled. the UI checks first; this is the backstop. */
+    try {
+        std::ifstream file(themes_path / theme_name / "skin.json");
+        nlohmann::json skin_json;
+        file >> skin_json;
+
+        if (m_plugin_manager && skin_json.contains("requires") && skin_json["requires"].is_array()) {
+            std::vector<std::string> specs;
+
+            for (const auto& spec : skin_json["requires"]) {
+                if (spec.is_string()) specs.push_back(spec.get<std::string>());
+            }
+
+            for (const auto& name : m_plugin_manager->get_unmet_specs(specs)) {
+                logger.warn("refusing to apply theme '{}': it requires plugin '{}'", theme_name, name);
+                return;
+            }
+        }
+    } catch (const std::exception&) {
+        /** an unreadable skin.json is not a reason to block the theme */
+    }
+
     CONFIG.set({ "themes", "activeTheme" }, theme_name);
 }
 

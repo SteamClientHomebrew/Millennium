@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "millennium/cmdline_api.h"
 #include "millennium/singleton.h"
 
 #include <array>
@@ -218,17 +219,18 @@ plugin_logger& get_or_create_plugin_logger(const std::string& pluginName);
 static void add_logger_message(const std::string pluginName, const std::string message, logger_base::log_level level, const bool v2, uint64_t timestamp_us = 0,
                                std::string file = "", int line = 0)
 {
-    const auto add_log = [v2, timestamp_us, &file, line](plugin_logger* logger, const std::string& message, const logger_base::log_level& level)
+    const bool only_buffer = v2 && !CommandLineArguments::has_argument("-dev");
+    const auto add_log = [only_buffer, timestamp_us, &file, line](plugin_logger* logger, const std::string& message, const logger_base::log_level& level)
     {
         switch (level) {
             case logger_base::log_level::info:
-                logger->log(message, v2, timestamp_us, file, line);
+                logger->log(message, only_buffer, timestamp_us, file, line);
                 break;
             case logger_base::log_level::warn:
-                logger->warn(message, v2, timestamp_us, file, line);
+                logger->warn(message, only_buffer, timestamp_us, file, line);
                 break;
             case logger_base::log_level::error:
-                logger->error(message, v2, timestamp_us, file, line);
+                logger->error(message, only_buffer, timestamp_us, file, line);
                 break;
         }
     };
