@@ -43,17 +43,31 @@ before=$(readlink "$cur")
 test "$(readlink "$cur")" = "$before"
 test "$(ls -d "$runtime"/release-* | wc -l)" -eq 1
 
+hook="$runtime/$before/libmillennium_child_hook.dylib"
+hhx64="$runtime/$before/libmillennium_hhx64.dylib"
+
+# Put a distinct library past the old 4 KiB cutoff so truncation is visible.
+inserts="$payload/libmillennium.dylib"
+while [ "${#inserts}" -lt 4096 ]; do
+    inserts="$inserts:$inserts"
+done
+inserts="$inserts:$payload/libmillennium_hhx64.dylib"
+reply=$(DYLD_INSERT_LIBRARIES="$inserts" "$steam" "$cur/libmillennium_bootstrap.dylib" "$helper" <<< "")
+test "$reply" = "$(printf '%s\n' "$hook:$inserts" "$inserts" "$hhx64")"
+
 mkfifo "$work/requests" "$work/replies"
 exec 3<>"$work/requests" 4<>"$work/replies"
 "$steam" "$cur/libmillennium_bootstrap.dylib" "$helper" <&3 >&4 &
 steam_pid=$!
 read -r -t 10 reply <&4
-test "$reply" = ready
+test "$reply" = "$hook"
 
 helper_release() {
     printf '\n' >&3
     read -r -t 10 reply <&4
-    test "$reply" = "$runtime/$before/libmillennium_hhx64.dylib"
+    test "$reply" = "<unset>"
+    read -r -t 10 reply <&4
+    test "$reply" = "$hhx64"
 }
 helper_release
 

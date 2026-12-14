@@ -7,7 +7,6 @@
 #include <limits.h>
 #include <mach-o/dyld.h>
 #include <os/log.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -44,24 +43,27 @@ static void drop_self_from_inserts(void)
     char self[PATH_MAX];
     if (!inserts || !dladdr((void*)drop_self_from_inserts, &info) || !realpath(info.dli_fname, self)) return;
 
-    char kept[4096] = "";
-    const char* entry = inserts;
-    while (*entry) {
-        const char* end = strchr(entry, ':');
-        if (!end) end = entry + strlen(entry);
-        char path[PATH_MAX], resolved[PATH_MAX];
-        snprintf(path, sizeof(path), "%.*s", (int)(end - entry), entry);
-        if (!realpath(path, resolved) || strcmp(resolved, self) != 0) {
-            if (kept[0]) strlcat(kept, ":", sizeof(kept));
-            strlcat(kept, path, sizeof(kept));
-        }
-        entry = *end ? end + 1 : end;
+    char* list = strdup(inserts);
+    if (!list) return;
+    char* next = list;
+    char* out = list;
+    char* entry;
+    while ((entry = strsep(&next, ":"))) {
+        char resolved[PATH_MAX];
+        if (realpath(entry, resolved) && strcmp(resolved, self) == 0) continue;
+
+        size_t length = strlen(entry);
+        memmove(out, entry, length);
+        out += length;
+        *out++ = ':';
     }
-    if (kept[0]) {
-        setenv("DYLD_INSERT_LIBRARIES", kept, 1);
+    if (out != list) {
+        out[-1] = '\0';
+        setenv("DYLD_INSERT_LIBRARIES", list, 1);
     } else {
         unsetenv("DYLD_INSERT_LIBRARIES");
     }
+    free(list);
 }
 
 // The CEF browser is the "Steam Helper" with no --type= switch.

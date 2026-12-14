@@ -8,15 +8,17 @@ extern char** environ;
 
 int main(int argc, char* argv[])
 {
+    if (argc > 1 && !dlopen(argv[1], RTLD_NOW)) return 1;
+    const char* inserts = getenv("DYLD_INSERT_LIBRARIES");
+    puts(inserts ? inserts : "<unset>");
+
     if (argc == 1) {
         const char* helper = getenv("MILLENNIUM_HOOK_HELPER_PATH");
-        if (!helper || getenv("DYLD_INSERT_LIBRARIES") || !dlopen(helper, RTLD_NOW)) return 1;
+        if (!helper || !dlopen(helper, RTLD_NOW)) return 1;
         puts(helper);
         return 0;
     }
 
-    if (!dlopen(argv[1], RTLD_NOW) || !getenv("MILLENNIUM_HOOK_HELPER_PATH")) return 1;
-    puts("ready");
     fflush(stdout);
     while (getchar() == '\n') {
         pid_t child;

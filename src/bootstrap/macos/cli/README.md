@@ -30,14 +30,13 @@ leaves the release staged. An existing watcher updates on its next start.
 `load requested` confirms submission. Check the macOS log for runtime
 and CEF startup.
 
-1. `load` takes `steam_osx`'s task port and has a new thread `dlopen` the
-   bootstrap (`../dylib_bootstrap.cc`). The bootstrap starts the runtime and sets
-   `DYLD_INSERT_LIBRARIES` to the child hook, restarting the CEF browser if it is
-   already up.
-2. In the browser, the child hook (`../child_hook.c`) loads `hhx64` and
-   interposes `dlsym`, so Steam's lookup of `cef_browser_host_create_browser`
-   returns `hhx64`'s wrapper. Every process it lands in removes it from
-   `DYLD_INSERT_LIBRARIES`, so it never spreads past steam_osx's children.
+1. `load` uses the task port of `steam_osx` to load the bootstrap
+   (`../dylib_bootstrap.cc`) on a new thread. The bootstrap puts the child hook
+   first in `DYLD_INSERT_LIBRARIES` and keeps the other entries in order.
+   It starts the runtime and restarts the CEF browser if it's already running.
+2. In each child process, the hook (`../child_hook.c`) removes itself from
+   `DYLD_INSERT_LIBRARIES`. In the browser it also loads `hhx64` and interposes
+   `dlsym` so Steam gets the `hhx64` wrapper for `cef_browser_host_create_browser`.
 3. `hhx64` drives CEF's in-process DevTools and talks to the runtime over unix
    sockets in `~/Library/Application Support/Millennium/`
    (`src/instrumentation/loopback/macos/`). It stays off if Steam's CEF major

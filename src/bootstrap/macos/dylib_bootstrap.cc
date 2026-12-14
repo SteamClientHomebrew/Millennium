@@ -26,24 +26,12 @@ static bool is_steam_main_process()
     return strcmp(name, "steam_osx") == 0;
 }
 
-// Path of a library staged next to this bootstrap, or "" when it is missing.
-static std::string sibling(const char* name)
-{
-    Dl_info info;
-    char self[PATH_MAX], resolved[PATH_MAX];
-    if (!dladdr((void*)sibling, &info) || !realpath(info.dli_fname, self)) return "";
-    const std::string candidate = std::string(dirname(self)) + "/" + name;
-    return realpath(candidate.c_str(), resolved) ? resolved : "";
-}
-
-// `millennium load` attaches after the CEF browser is already up without hhx64.
-// Kill it once: steam_osx respawns it, and the new browser inherits
-// DYLD_INSERT_LIBRARIES, so it loads the child hook. The browser is the
-// "Steam Helper" that is steam_osx's direct child.
+// A browser that started before the bootstrap needs a restart to pick up the hook.
+// Only the browser Helper is a direct child of steam_osx.
 static void relaunch_cef_browser()
 {
     pid_t children[256];
-    const int count = proc_listchildpids(getpid(), children, sizeof(children));  // a pid count, not bytes
+    const int count = proc_listchildpids(getpid(), children, sizeof(children));
     char path[PROC_PIDPATHINFO_MAXSIZE];
     for (int index = 0; index < count; ++index) {
         if (proc_pidpath(children[index], path, sizeof(path)) <= 0) continue;
@@ -60,17 +48,33 @@ __attribute__((constructor)) static void bootstrap_init()
     if (!is_steam_main_process()) return;
     g_log = os_log_create("app.steambrew.millennium", "bootstrap");
 
+    // Resolve "current" once. An update can switch it while Steam starts.
+    Dl_info info;
+    char self[PATH_MAX];
+    if (!dladdr((void*)bootstrap_init, &info) || !realpath(info.dli_fname, self)) {
+        os_log_error(g_log, "could not locate the bootstrap library");
+        return;
+    }
+    const std::string release = std::string(dirname(self)) + '/';
+    const auto sibling = [&release](const char* name) -> std::string
+    {
+        char path[PATH_MAX];
+        return realpath((release + name).c_str(), path) ? path : "";
+    };
     const std::string runtime = sibling(__MILLENNIUM_OUTPUT_NAME__);
-    const std::string child_hook = sibling(__MILLENNIUM_CHILD_HOOK_OUTPUT_NAME__);
+    std::string inserts = sibling(__MILLENNIUM_CHILD_HOOK_OUTPUT_NAME__);
     const std::string helper_hook = sibling(__MILLENNIUM_HOOK_HELPER_OUTPUT_NAME__);
-    if (runtime.empty() || child_hook.empty() || helper_hook.empty()) {
+    if (runtime.empty() || inserts.empty() || helper_hook.empty()) {
         os_log_error(g_log, "the staged runtime is incomplete; run `millennium setup`");
         return;
     }
 
-    // Every process steam_osx spawns inherits this environment. The CEF browser
-    // loads hhx64 through the child hook, from the same release as this bootstrap.
-    setenv("DYLD_INSERT_LIBRARIES", child_hook.c_str(), 1);
+    // Load our hook first so it can remove itself before other libraries copy the list.
+    if (const char* existing = getenv("DYLD_INSERT_LIBRARIES"); existing && *existing) {
+        inserts += ':';
+        inserts += existing;
+    }
+    setenv("DYLD_INSERT_LIBRARIES", inserts.c_str(), 1);
     setenv("MILLENNIUM_RUNTIME_PATH", runtime.c_str(), 1);
     setenv("MILLENNIUM_HOOK_HELPER_PATH", helper_hook.c_str(), 1);
 
