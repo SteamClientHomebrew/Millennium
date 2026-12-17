@@ -284,7 +284,12 @@ VOID Win32_AttachMillennium(VOID)
     Win32_AttachWebHelperHook();
     platform::environment::setup();
 
-    g_millennium->entry();
+    try {
+        g_millennium->entry();
+    } catch (const std::exception& e) {
+        LOG_ERROR("Millennium encountered a fatal error: {}", e.what());
+        platform::messagebox::show("Millennium Error", std::format("Millennium encountered a fatal error and cannot continue.\n\n{}", e.what()), platform::messagebox::error);
+    }
     logger.log("[Win32_AttachMillennium] Millennium main function has returned, proceeding with shutdown...");
 
     uninitialize_steam_hooks();
