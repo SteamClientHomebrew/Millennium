@@ -34,6 +34,8 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (MILLENNIUM_LINUX_X64 OR MILLENNIUM_NIX_64BIT))
   add_subdirectory(linux_rt3)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_subdirectory(linux_x86)
 endif()
 
 add_executable(sdk_health sdk_health.cc)

@@ -13,6 +13,7 @@
 #include <X11/extensions/XTest.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <fcntl.h>
 #include <linux/limits.h>
 #include <string.h>
 
@@ -112,6 +113,23 @@ static inline char* get_process_path_parent(void)
 
     if (lastSlash) *lastSlash = '\0';
     return parentPath;
+}
+
+static inline int cmdline_has_arg(const char* needle)
+{
+    char buffer[4096];
+    int fd = open("/proc/self/cmdline", O_RDONLY);
+    if (fd < 0) return 0;
+
+    ssize_t len = read(fd, buffer, sizeof(buffer) - 1);
+    close(fd);
+    if (len <= 0) return 0;
+
+    buffer[len] = '\0';
+    for (ssize_t offset = 0; offset < len; offset += (ssize_t)strlen(buffer + offset) + 1) {
+        if (strcmp(buffer + offset, needle) == 0) return 1;
+    }
+    return 0;
 }
 
 static void* h_xtst = NULL;
