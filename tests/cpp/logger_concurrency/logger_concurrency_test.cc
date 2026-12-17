@@ -14,6 +14,11 @@ std::string platform::environment::get(std::string)
     return std::filesystem::current_path().string();
 }
 
+bool CommandLineArguments::has_argument(const std::string&)
+{
+    return false;
+}
+
 static void require(bool condition, const char* message)
 {
     if (!condition) throw std::runtime_error(message);
