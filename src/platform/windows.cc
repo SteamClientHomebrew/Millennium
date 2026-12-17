@@ -39,6 +39,7 @@
 #include "millennium/plat_msg.h"
 #include "shared/crash_handler.h"
 
+#include <string_view>
 #include <thread>
 
 namespace fs = std::filesystem;
@@ -85,6 +86,26 @@ BOOL AreFilesIdentical(LPCWSTR path1, LPCWSTR path2)
     return same;
 }
 
+static constexpr std::string_view STALE_HOOK_PREFIX = "version.dll.stale.";
+
+static void purge_stale_hooks(const fs::path& cefDir)
+{
+    std::error_code ec;
+    for (fs::directory_iterator it(cefDir, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename().string();
+        if (!name.starts_with(STALE_HOOK_PREFIX)) {
+            continue;
+        }
+
+        std::error_code removeEc;
+        if (fs::remove(it->path(), removeEc)) {
+            logger.log("WebHelperHook: purged {}", name);
+        } else {
+            logger.log("WebHelperHook: {} is still in use, will retry on next launch ({})", name, removeEc.message());
+        }
+    }
+}
+
 /**
  * Initialize Millennium webhelper hook by hardlinking it into the cef bin directories.
  */
@@ -103,28 +124,52 @@ VOID Win32_AttachWebHelperHook(VOID)
     };
 
     for (const auto& cefDir : cefDirs) {
-        if (!std::filesystem::exists(cefDir)) {
+        std::error_code ec;
+        if (!std::filesystem::exists(cefDir, ec)) {
             continue;
         }
+
+        purge_stale_hooks(cefDir);
 
         const auto targetPath = cefDir / "version.dll";
 
-        if (!AreFilesIdentical(hookPath.wstring().c_str(), targetPath.wstring().c_str())) {
-            DeleteFileW(targetPath.wstring().c_str());
-        }
+        if (std::filesystem::exists(targetPath, ec)) {
+            if (AreFilesIdentical(hookPath.wstring().c_str(), targetPath.wstring().c_str())) {
+                logger.log("WebHelperHook: {} is up to date", cefDir.filename().string());
+                continue;
+            }
 
-        if (std::filesystem::exists(targetPath)) {
-            continue;
+            const auto stalePath = cefDir / std::format("{}{}", STALE_HOOK_PREFIX, GenerateUUID());
+
+            if (!MoveFileExW(targetPath.wstring().c_str(), stalePath.wstring().c_str(), 0)) {
+                const DWORD error = GetLastError();
+                logger.warn("WebHelperHook: could not move stale hook out of {} (error: {})", cefDir.filename().string(), error);
+                platform::messagebox::show("Millennium Error",
+                                           std::format("Failed to replace an outdated Millennium webhelper hook.\nTarget: {}\nError Code: {}\nMake sure Steam is fully closed and try again.",
+                                                       targetPath.string(), error)
+                                               .c_str(),
+                                           platform::messagebox::error);
+                continue;
+            }
+
+            logger.log("WebHelperHook: replaced stale hook in {}", cefDir.filename().string());
+
+            std::error_code removeEc;
+            fs::remove(stalePath, removeEc);
         }
 
         BOOL result = CreateHardLinkW(targetPath.wstring().c_str(), hookPath.wstring().c_str(), NULL);
         if (!result) {
+            const DWORD error = GetLastError();
+            logger.warn("WebHelperHook: failed to link hook into {} (error: {})", cefDir.filename().string(), error);
             platform::messagebox::show(
                 "Millennium Error",
                 std::format("Failed to create hardlink for Millennium webhelper hook.\nTarget: {}\nError Code: {}\nMake sure Steam is not running and try again.",
-                            targetPath.string(), GetLastError())
+                            targetPath.string(), error)
                     .c_str(),
                 platform::messagebox::error);
+        } else {
+            logger.log("WebHelperHook: linked hook into {}", cefDir.filename().string());
         }
     }
 }
@@ -271,6 +316,8 @@ static VOID Win32_MigrateLegacyLayout(VOID)
 
 VOID Win32_AttachMillennium(VOID)
 {
+    Win32_AttachWebHelperHook();
+
     if (!platform::initialize_steam_hooks()) {
         platform::messagebox::show("Millennium Error", "Failed to initialize Steam hooks, Millennium cannot continue startup.", platform::messagebox::error);
     }
@@ -281,7 +328,6 @@ VOID Win32_AttachMillennium(VOID)
 
     g_millennium = std::make_unique<millennium>();
 
-    Win32_AttachWebHelperHook();
     platform::environment::setup();
 
     try {
