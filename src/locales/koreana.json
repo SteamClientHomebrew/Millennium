@@ -256,7 +256,7 @@
   "themeInstallerDescription": "ID로 사용자 테마를 설치합니다. 다음 사이트에서 테마를 선택하면 ID를 찾을 수 있습니다:",
   "quickCssEditorTitle": "Quick CSS 편집기",
   "updateCompletePendingRestart": "다시 시작 대기 중",
-  "millenniumUpdateMacOS": "macOS에서는 아직 Millennium 자동 업데이트를 사용할 수 없습니다.\n\n현재 브랜치를 다시 빌드하고 `./scripts/install_macos.sh --repair`로 재설치한 다음, Steam을 다시 시작하여 {0} 버전으로의 업데이트를 완료하세요.",
+  "millenniumUpdateMacOS": "macOS에서는 아직 Millennium 자동 업데이트를 사용할 수 없습니다.\n\n현재 브랜치를 다시 빌드하고 `millennium setup`로 재설치한 다음, Steam을 다시 시작하여 {0} 버전으로의 업데이트를 완료하세요.",
   "millenniumUpdateLinux": "Millennium을 {0} 버전으로 업데이트하려면 터미널에서 다음 명령을 실행하세요:\n\n`{1}`",
   "legacyPluginModalTitle": "플러그인 호환성 경고",
   "legacyPluginModalBody": "알림! 다음 플러그인은 이전 버전의 Millennium용으로 빌드되어 더 이상 작동하지 않습니다. 다행히 업데이트가 이미 제공되고 있을 수 있습니다!",

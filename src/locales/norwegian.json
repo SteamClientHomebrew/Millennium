@@ -256,7 +256,7 @@
     "themeInstallerDescription": "Installer et brukertema fra en ID. Disse ID-ene finner du etter å ha valgt et tema på",
     "quickCssEditorTitle": "Hurtig-CSS-redigering",
     "updateCompletePendingRestart": "Venter på omstart",
-    "millenniumUpdateMacOS": "Automatiske Millennium-oppdateringer er ennå ikke tilgjengelige på macOS.\n\nBygg den gjeldende grenen på nytt, installer den på nytt med `./scripts/install_macos.sh --repair`, og start deretter Steam på nytt for å fullføre oppdateringen til {0}.",
+    "millenniumUpdateMacOS": "Automatiske Millennium-oppdateringer er ennå ikke tilgjengelige på macOS.\n\nBygg den gjeldende grenen på nytt, installer den på nytt med `millennium setup`, og start deretter Steam på nytt for å fullføre oppdateringen til {0}.",
     "millenniumUpdateLinux": "For å oppdatere Millennium til {0}, kjør følgende kommando i terminalen:\n\n`{1}`",
     "legacyPluginModalTitle": "Kompatibilitetsadvarsel for programtillegg",
     "legacyPluginModalBody": "Obs! Følgende programtillegg ble laget for en eldre versjon av Millennium og fungerer ikke lenger. Gode nyheter — det kan allerede finnes en oppdatering!",
