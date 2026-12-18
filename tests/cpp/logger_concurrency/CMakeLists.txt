@@ -13,7 +13,6 @@ get_filename_component(_millennium_root "${CMAKE_CURRENT_SOURCE_DIR}/../../.." A
 find_package(Threads REQUIRED)
 add_executable(millennium_logger_concurrency_test
   logger_concurrency_test.cc
-  "${_millennium_root}/src/engine/cmdline_api.cc"
   "${_millennium_root}/src/system/logger.cc"
 )
 target_compile_features(millennium_logger_concurrency_test PRIVATE cxx_std_23)
