@@ -29,6 +29,7 @@
  */
 
 #include "millennium/steam_hooks.h"
+#include <format>
 #include <memory>
 #if defined(__linux__) || defined(__APPLE__)
 
@@ -36,6 +37,7 @@
 #include "millennium/environment.h"
 #include "millennium/platform_hooks.h"
 #include "millennium/logger.h"
+#include "millennium/plat_msg.h"
 
 #include <signal.h>
 #include <stdlib.h>
@@ -70,7 +72,12 @@ void Posix_AttachMillennium()
     platform::before_attach_millennium();
     platform::initialize_steam_hooks();
     g_millennium = std::make_unique<millennium>();
-    g_millennium->entry();
+    try {
+        g_millennium->entry();
+    } catch (const std::exception& e) {
+        LOG_ERROR("Millennium encountered a fatal error: {}", e.what());
+        platform::messagebox::show("Millennium Error", std::format("Millennium encountered a fatal error and cannot continue.\n\n{}", e.what()), platform::messagebox::error);
+    }
 }
 
 /** New interop funcs that receive calls from hooked libXtst */
