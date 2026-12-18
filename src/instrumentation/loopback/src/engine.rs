@@ -17,19 +17,7 @@ pub struct PatchSet {
 
 impl PatchSet {
     pub fn build(defs: Vec<PatchDef>) -> Option<Self> {
-        let file_patterns: Vec<&str> = defs.iter().map(|d| d.file.as_str()).collect();
-        let file_set = match RegexSet::new(&file_patterns) {
-            Ok(s) => s,
-            Err(e) => {
-                log::error!(
-                    "PatchSet::build: failed to compile {} file pattern(s), discarding entire patch list: {}",
-                    file_patterns.len(),
-                    e
-                );
-                return None;
-            }
-        };
-
+        let mut file_patterns = Vec::with_capacity(defs.len());
         let mut patches = Vec::with_capacity(defs.len());
         for def in defs {
             let find = match Regex::new(&def.find) {
@@ -51,12 +39,25 @@ impl PatchSet {
                     }
                 }
             }
+            file_patterns.push(def.file);
             patches.push(CompiledPatch {
                 plugin: def.plugin,
                 find,
                 transforms,
             });
         }
+
+        let file_set = match RegexSet::new(&file_patterns) {
+            Ok(s) => s,
+            Err(e) => {
+                log::error!(
+                    "PatchSet::build: failed to compile {} file pattern(s), discarding entire patch list: {}",
+                    file_patterns.len(),
+                    e
+                );
+                return None;
+            }
+        };
 
         Some(PatchSet { file_set, patches })
     }
@@ -119,6 +120,22 @@ mod tests {
     #[test]
     fn escapes_dollar_and_converts_backreference_together() {
         assert_eq!(re2_to_rust_rep(r"$5 -> \1"), "$$5 -> $1");
+    }
+
+    #[test]
+    fn skipped_patch_does_not_shift_file_matches() {
+        use super::{apply_patches, PatchDef, PatchSet};
+
+        let rule = |file: &str, find: &str| PatchDef {
+            plugin: "theme".into(),
+            file: file.into(),
+            find: find.into(),
+            transforms: vec![("red".into(), "blue".into())],
+        };
+        let set = PatchSet::build(vec![rule("old.css", "("), rule("new.css", "red")]).unwrap();
+
+        assert!(apply_patches(&set, b"red", "old.css").is_none());
+        assert!(apply_patches(&set, b"red", "new.css").is_some());
     }
 }
 
