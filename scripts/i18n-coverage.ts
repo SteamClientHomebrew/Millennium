@@ -33,6 +33,7 @@ interface Theme {
 }
 
 const DISPLAY_NAMES: Record<string, string> = {
+	arabic: 'Arabic',
 	brazilian: 'Portuguese (Brazil)',
 	bulgarian: 'Bulgarian',
 	czech: 'Czech',
