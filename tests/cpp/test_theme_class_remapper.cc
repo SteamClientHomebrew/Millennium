@@ -384,3 +384,19 @@ TEST_CASE("readable camel case names are not mistaken for letter-only hashes", "
     remapper.rewrite(".BroadcastDetailsSection { a: b }", &counters);
     CHECK(counters.unmapped == 0);
 }
+
+TEST_CASE("rewrite_script skips regular expression literals containing a quote mark", "[theme_class_remapper]")
+{
+    auto remapper = make(beta_live());
+    const std::string script = "const ok = /^[^\"]+$/.test(v);\ninput.onkeydown = e => { if (e.key === 'Enter') e.target.Solo(); };";
+    CHECK(remapper.rewrite_script(script) == script);
+
+    const std::string single = "x = a.test(/[']/g) ? 1 : 2; return /\\/\"/.test(s); y.Title();";
+    CHECK(remapper.rewrite_script(single) == single);
+}
+
+TEST_CASE("rewrite_script still treats division as division", "[theme_class_remapper]")
+{
+    auto remapper = make(beta_live());
+    CHECK(remapper.rewrite_script("const r = a / b; q('.Solo'); const s = c / d;") == "const r = a / b; q('.SSSSSSSSSSS-'); const s = c / d;");
+}
