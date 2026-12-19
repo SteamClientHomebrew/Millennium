@@ -266,7 +266,7 @@ std::string theme_class_remapper::expand_name(const std::string& token) const
     if (named == m_table.names.end() || std::find(k_unexpanded_names.begin(), k_unexpanded_names.end(), token) != k_unexpanded_names.end()) return {};
 
     std::vector<std::string> members;
-    if (m_live.contains(token)) members.push_back("." + token);
+    members.push_back("." + token);
     for (const auto& beta_class : named->second) {
         if (is_valid_identifier(beta_class)) members.push_back("." + beta_class);
     }
@@ -371,6 +371,15 @@ std::string theme_class_remapper::rewrite_selector(std::string_view selector, st
                 out.append(token);
                 counters.unmapped++;
             } else if (const std::string expanded = expand_name(token); !expanded.empty()) {
+                const bool expanded_is_list = expanded.starts_with(":is(");
+                const std::string_view members = expanded_is_list ? std::string_view(expanded).substr(4, expanded.size() - 5) : std::string_view();
+                const bool already_expanded = expanded_is_list && out.ends_with(":is(") && selector.substr(i).starts_with(members) &&
+                                              selector.substr(i + members.size()).starts_with(')');
+                if (already_expanded) {
+                    out.append(members);
+                    i += members.size();
+                    continue;
+                }
                 out.append(expanded);
                 counters.expanded++;
             } else {
