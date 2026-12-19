@@ -299,5 +299,9 @@
     "dependencyVersionNewerThan": "newer than {0}",
     "dependencyVersionOlderThan": "older than {0}",
     "dependencyVersionExact": "version {0}",
-    "dependencyBrowsePlugins": "Find plugins on steambrew.app"
+    "dependencyBrowsePlugins": "Find plugins on steambrew.app",
+    "strSortBy": "Sort by",
+    "sortOrderDefault": "Default",
+    "sortOrderName": "Name",
+    "sortOrderEnabledFirst": "Enabled first"
 }
