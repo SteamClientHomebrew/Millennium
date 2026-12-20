@@ -8,4 +8,3 @@ struct lifecycle_test_logger
 };
 
 inline lifecycle_test_logger logger;
-#define LOG_ERROR(...) logger.log(__VA_ARGS__)
