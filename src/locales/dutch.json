@@ -261,7 +261,7 @@
   "themeInstallerDescription": "Installeer een gebruikersthema met een ID. Je vindt het ID nadat je een thema hebt geselecteerd op",
   "quickCssEditorTitle": "Quick CSS-editor",
   "updateCompletePendingRestart": "Wacht op herstart",
-  "millenniumUpdateMacOS": "Automatische Millennium-updates zijn nog niet beschikbaar op macOS.\n\nBouw de huidige branch opnieuw, installeer deze opnieuw met `./scripts/install_macos.sh --repair` en start Steam opnieuw om de update naar {0} te voltooien.",
+  "millenniumUpdateMacOS": "Automatische Millennium-updates zijn nog niet beschikbaar op macOS.\n\nBouw de huidige branch opnieuw, installeer deze opnieuw met `millennium setup` en start Steam opnieuw om de update naar {0} te voltooien.",
   "millenniumUpdateLinux": "Voer de volgende opdracht in je terminal uit om Millennium bij te werken naar {0}:\n\n`{1}`",
   "legacyPluginModalViewUpdates": "Updates bekijken",
   "legacyPluginModalDismiss": "Sluiten",

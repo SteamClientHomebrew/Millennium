@@ -268,7 +268,7 @@
   "updateCompletePendingRestart": "Újraindításra vár",
   "toastMillenniumUpdateErrorTitle": "Millennium frissítési hiba",
   "toastMillenniumUpdateNoDownloadUrl": "Nem található letöltési URL a frissítéshez.",
-  "millenniumUpdateMacOS": "A Millennium automatikus frissítése macOS-en még nem érhető el.\n\nFordítsd újra az aktuális ágat, telepítsd újra a `./scripts/install_macos.sh --repair` paranccsal, majd indítsd újra a Steamet, hogy befejeződjön a frissítés a(z) {0} verzióra.",
+  "millenniumUpdateMacOS": "A Millennium automatikus frissítése macOS-en még nem érhető el.\n\nFordítsd újra az aktuális ágat, telepítsd újra a `millennium setup` paranccsal, majd indítsd újra a Steamet, hogy befejeződjön a frissítés a(z) {0} verzióra.",
   "millenniumUpdateLinux": "A Millennium {0} verzióra frissítéséhez futtasd az alábbi parancsot a terminálban:\n\n`{1}`",
   "legacyPluginModalTitle": "Bővítménykompatibilitási figyelmeztetés",
   "legacyPluginModalBody": "Figyelem! Az alábbi bővítmények a Millennium egy régebbi verziójához készültek, és már nem működnek. A jó hír: lehet, hogy már elérhető hozzájuk frissítés!",
