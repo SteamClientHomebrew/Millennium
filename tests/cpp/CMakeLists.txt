@@ -39,7 +39,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (MILLENNIUM_LINUX_X64 OR MILLENNIUM_NI
 endif()
 
 if(APPLE AND MILLENNIUM_BUILD_MAIN)
-  add_executable(millennium_cdp_tests test_cdp_shutdown.cc)
+  add_executable(millennium_cdp_tests test_cdp_shutdown.cc test_network_hook_session.cc)
   target_compile_features(millennium_cdp_tests PRIVATE cxx_std_23)
   target_include_directories(millennium_cdp_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/include)
   target_link_libraries(millennium_cdp_tests PRIVATE Millennium Catch2::Catch2WithMain nlohmann_json::nlohmann_json)

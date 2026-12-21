@@ -64,6 +64,7 @@ class webkit_world_mgr
         std::string script_id;
         std::vector<std::string> star_script_ids;
         bool attaching{ false };
+        bool fetch_enabled{ false };
     };
 
     std::shared_ptr<cdp_client> m_client;
@@ -86,11 +87,13 @@ class webkit_world_mgr
 
     /** kick off discovery and attach to existing targets */
     void initialize();
-    void attach_to_target(const std::string& target_id, const std::string& url);
+    std::string attach_to_target(const std::string& target_id, const std::string& url);
+    void detach_session(const std::string& session_id);
     void expose_millennium_to_ctx(const std::string& session_id, bool can_reload);
     void expose_star_webkit_to_ctx(const std::string& session_id, bool can_reload);
     void setup_event_listeners();
     bool is_valid_target_url(const std::string& url) const;
+    bool is_steam_webkit_fetch_url(const std::string& url) const;
     std::string compile_api_shim();
 
     void target_create_hdlr(const json& params);
