@@ -441,6 +441,10 @@ nlohmann::json head::theme_config_store::set_condition(const std::string& theme,
     CONFIG.set({ "themes", "conditions", theme, condition }, newData, true);
     CONFIG.save_to_disk();
 
+    /** the store and community pages are styled by hooks that were picked for the old value, so set them up again.
+        done here and not through propagation, which would hold the config lock while the themes are read from disk */
+    on_config_change_hdlr();
+
     return {
         { "success", true }  /** just assume it worked, too laze to impl :) */
     };
