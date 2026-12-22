@@ -30,6 +30,7 @@
 
 #include "head/webkit.h"
 #include "millennium/config.h"
+#include "millennium/filesystem.h"
 #include "millennium/http_hooks.h"
 #include "millennium/logger.h"
 #include "nlohmann/json_fwd.hpp"
@@ -147,7 +148,7 @@ void head::theme_webkit_mgr::add_conditional_data(const nlohmann::json& data, co
 
         for (auto& patch : parsed_patches) {
             if (patch.path.empty() || patch.match_pattern.empty()) continue;
-            std::string full_path = (std::filesystem::path(theme_name) / patch.path).generic_string();
+            std::string full_path = platform::path_to_utf8(platform::path_from_utf8(theme_name) / platform::path_from_utf8(patch.path));
             if (patch.fileType == "TargetCss") {
                 this->add_browser_hook(full_path, patch.match_pattern, network_hook_ctl::TagTypes::STYLESHEET);
             } else if (patch.fileType == "TargetJs") {

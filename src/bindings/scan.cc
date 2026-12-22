@@ -93,7 +93,7 @@ std::optional<nlohmann::json> head::Plugins::GetPluginFromName(const std::string
  */
 bool head::Themes::IsValid(const std::string& theme_native_name)
 {
-    std::filesystem::path file_path = platform::get_millennium_path() / "themes" / theme_native_name / "skin.json";
+    std::filesystem::path file_path = platform::get_millennium_path() / "themes" / platform::path_from_utf8(theme_native_name) / "skin.json";
 
     if (!std::filesystem::is_regular_file(file_path)) return false;
 
@@ -135,8 +135,8 @@ nlohmann::ordered_json head::Themes::FindAllThemes()
             if (!(file >> skinData)) continue; /** invalid json from stream */
 
             themes.push_back({
-                { "native", dir.path().filename().string() },
-                { "data",   std::move(skinData)            }
+                { "native", platform::path_to_utf8(dir.path().filename()) },
+                { "data",   std::move(skinData)                              }
             });
         }
     } catch (const std::filesystem::filesystem_error& e) {

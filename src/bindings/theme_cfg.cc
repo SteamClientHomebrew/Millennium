@@ -156,7 +156,7 @@ void head::theme_config_store::change_theme(const std::string& theme_name)
     /** a theme that requires plugins can't be applied without them, the same way a plugin
         that requires others can't be enabled. the UI checks first; this is the backstop. */
     try {
-        std::ifstream file(themes_path / theme_name / "skin.json");
+        std::ifstream file(themes_path / platform::path_from_utf8(theme_name) / "skin.json");
         nlohmann::json skin_json;
         file >> skin_json;
 
@@ -187,7 +187,7 @@ nlohmann::json head::theme_config_store::get_accent_color()
 nlohmann::ordered_json head::theme_config_store::get_active_theme()
 {
     std::string active = CONFIG.get({ "themes", "activeTheme" }).get<std::string>();
-    std::filesystem::path path = themes_path / active / "skin.json";
+    std::filesystem::path path = themes_path / platform::path_from_utf8(active) / "skin.json";
 
     try {
         std::ifstream file(path);
@@ -218,7 +218,7 @@ void head::theme_config_store::start_webkit_hook(const nlohmann::json& theme, co
 {
     if (theme.contains("failed")) return;
 
-    std::filesystem::path theme_path = themes_path / name;
+    const std::filesystem::path theme_folder = platform::path_from_utf8(name);
     std::vector<std::string> cssItems = {
         "Steam-WebKit",
         "webkitCSS",
@@ -226,12 +226,12 @@ void head::theme_config_store::start_webkit_hook(const nlohmann::json& theme, co
 
     for (const auto& item : cssItems) {
         if (theme["data"].contains(item)) {
-            m_theme_webkit_mgr->add_browser_hook((std::filesystem::path(name) / theme["data"][item].get<std::string>()).generic_string(), ".*", network_hook_ctl::TagTypes::STYLESHEET);
+            m_theme_webkit_mgr->add_browser_hook(platform::path_to_utf8(theme_folder / platform::path_from_utf8(theme["data"][item].get<std::string>())), ".*", network_hook_ctl::TagTypes::STYLESHEET);
         }
     }
 
     if (theme["data"].contains("webkitJS")) {
-        m_theme_webkit_mgr->add_browser_hook((std::filesystem::path(name) / theme["data"]["webkitJS"].get<std::string>()).generic_string(), ".*", network_hook_ctl::TagTypes::JAVASCRIPT);
+        m_theme_webkit_mgr->add_browser_hook(platform::path_to_utf8(theme_folder / platform::path_from_utf8(theme["data"]["webkitJS"].get<std::string>())), ".*", network_hook_ctl::TagTypes::JAVASCRIPT);
     }
 
     m_theme_webkit_mgr->add_conditional_data(theme["data"], name);
@@ -248,9 +248,9 @@ void head::theme_config_store::setup_colors()
 
         std::string nativeName = theme["native"].get<std::string>();
         std::string rootFile = theme["data"]["RootColors"].get<std::string>();
-        const auto colorsPath = platform::get_millennium_path() / "themes" / nativeName / rootFile;
+        const auto colorsPath = platform::get_millennium_path() / "themes" / platform::path_from_utf8(nativeName) / platform::path_from_utf8(rootFile);
 
-        colors[nativeName] = head::css_parser::parse_root_colors(colorsPath.generic_string());
+        colors[nativeName] = head::css_parser::parse_root_colors(colorsPath);
 
         if (CONFIG.get({ "themes", "themeColors" }, nullptr).is_null()) CONFIG.set({ "themes", "themeColors" }, nlohmann::json::object(), /*skipPropagation=*/true);
 

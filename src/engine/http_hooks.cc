@@ -120,7 +120,7 @@ std::filesystem::path network_hook_ctl::path_from_url(const std::string& request
         if (auto q = relativePath.find('?'); q != std::string::npos) {
             relativePath = relativePath.substr(0, q);
         }
-        return platform::get_millennium_path() / "themes" / utils::url::decode_url(relativePath);
+        return platform::get_millennium_path() / "themes" / platform::path_from_utf8(utils::url::decode_url(relativePath));
     }
 
     for (std::string_view addr : m_ftpUrls) {
@@ -175,10 +175,10 @@ void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message
         bool bFailedRead = !localFileStream.is_open();
         if (bFailedRead) {
             responseCode = http_code::NOT_FOUND;
-            responseMessage = "millennium couldn't read " + localFilePath.string();
+            responseMessage = "millennium couldn't read " + platform::path_to_utf8(localFilePath);
         }
 
-        fileType = mime::get_file_type(localFilePath.string());
+        fileType = mime::get_file_type(localFilePath);
         if (fileType == mime::file_type::UNKNOWN) {
             const std::filesystem::path requestPath = this->path_from_url(strRequestFile);
             fileType = mime::get_file_type(requestPath);
@@ -186,7 +186,7 @@ void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message
 
         if (is_bin_file(fileType)) {
             try {
-                fileContent = Base64Encode(platform::read_file_bytes(localFilePath.string()));
+                fileContent = Base64Encode(platform::read_file_bytes(localFilePath));
             } catch (const std::exception& error) {
                 LOG_ERROR("Failed to read file bytes from disk: {}", error.what());
                 bFailedRead = true; /** force fail even if the file exists. */
@@ -197,15 +197,15 @@ void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message
                 theme_class_remapper::stats counters;
                 text = m_class_remapper->rewrite(text, &counters);
                 if (counters.remapped || counters.expanded) {
-                    logger.log("theme class remapper: {} remapped, {} expanded, {} unmapped in {}", counters.remapped, counters.expanded, counters.unmapped, localFilePath.filename().string());
+                    logger.log("theme class remapper: {} remapped, {} expanded, {} unmapped in {}", counters.remapped, counters.expanded, counters.unmapped, platform::path_to_utf8(localFilePath.filename()));
                 }
             }
             if (fileType == mime::file_type::JS && !text.empty() && this->should_remap_theme_classes(message, localFilePath)) {
                 theme_class_remapper::stats counters;
-                const bool is_plugin_frontend = localFilePath.generic_string().ends_with("/.millennium/Dist/index.js");
+                const bool is_plugin_frontend = platform::path_to_utf8(localFilePath).ends_with("/.millennium/Dist/index.js");
                 text = m_class_remapper->rewrite_script(text, &counters, !is_plugin_frontend);
                 if (counters.remapped || counters.unmapped) {
-                    logger.log("theme class remapper: {} remapped, {} unmapped in {}", counters.remapped, counters.unmapped, localFilePath.filename().string());
+                    logger.log("theme class remapper: {} remapped, {} unmapped in {}", counters.remapped, counters.unmapped, platform::path_to_utf8(localFilePath.filename()));
                 }
             }
             fileContent = Base64Encode(text);
@@ -435,9 +435,9 @@ bool network_hook_ctl::should_remap_theme_classes(const nlohmann::basic_json<>& 
     std::call_once(status_logged, [this]() { logger.log("theme class remapper: {}", m_class_remapper->status()); });
     if (!m_class_remapper->active()) return false;
 
-    const std::string relative = local_file_path.lexically_relative(platform::get_millennium_path() / "themes").generic_string();
+    const std::string relative = platform::path_to_utf8(local_file_path.lexically_relative(platform::get_millennium_path() / "themes"));
     const bool in_themes = !relative.empty() && !relative.starts_with("..");
-    const bool is_plugin_frontend = local_file_path.generic_string().ends_with("/.millennium/Dist/index.js");
+    const bool is_plugin_frontend = platform::path_to_utf8(local_file_path).ends_with("/.millennium/Dist/index.js");
     if (!in_themes && !is_plugin_frontend) return false;
 
     const auto& request = message["request"];
