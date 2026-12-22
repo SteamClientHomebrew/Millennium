@@ -33,7 +33,6 @@
 #include "mep_router.h"
 #include <atomic>
 #include <cstdint>
-#include <cstdlib>
 #include <string>
 #include <thread>
 #include <vector>
@@ -41,24 +40,16 @@
 namespace mep
 {
 
-#ifdef _WIN32
-/* window AF_UNIX sockets use regular filesystem paths.
+/* windows AF_UNIX sockets use regular filesystem paths.
    %TEMP% is per-user so multiple Steam instances won't collide. */
-inline const std::string DEFAULT_SOCKET_PATH = []() -> std::string
-{
-    const char* tmp = std::getenv("TEMP");
-    return std::string(tmp ? tmp : "C:\\Windows\\Temp") + "\\millennium-mep.sock";
-}();
-#else
-static constexpr const char* DEFAULT_SOCKET_PATH = "/tmp/millennium-mep.sock";
-#endif
+std::string default_socket_path();
 
 static constexpr std::size_t MAX_MESSAGE_SIZE = 4u * 1024u * 1024u;
 
 class server
 {
   public:
-    explicit server(router& router, std::string socket_path = DEFAULT_SOCKET_PATH);
+    explicit server(router& router, std::string socket_path = default_socket_path());
     ~server();
 
     void start();
