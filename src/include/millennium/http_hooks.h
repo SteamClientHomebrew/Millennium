@@ -58,6 +58,7 @@ static constexpr const char* k_steam_tlds[] = {
     "steampowered.com", "steamcommunity.com", "steamgames.com", "steam-chat.com", "steamstatic.com",
 };
 static constexpr const char* k_steam_loopback = "steamloopback.host";
+static constexpr const char* k_steam_checkout = "checkout.steampowered.com";
 
 class target_url;
 class network_hook_ctl
@@ -96,6 +97,8 @@ class network_hook_ctl
 
     void register_virtual_resource(const std::string& url, std::function<std::string()> producer);
     void unregister_virtual_resource(const std::string& url);
+
+    void permit_page(const std::string& url);
 
     void shutdown();
     const char* get_ftp_url() const
@@ -158,6 +161,9 @@ class network_hook_ctl
     std::unique_ptr<thread_pool> m_thread_pool;
     std::shared_ptr<std::vector<hook_item>> m_hook_list_ptr;
 
+    mutable std::shared_mutex m_permitted_pages_mtx;
+    std::unordered_map<std::string, std::string> m_permitted_pages;
+
     const char* m_ftp_url = "https://millennium.ftp/";
     const char* m_themes_url = "https://millennium.host/v1/themes/";
 
@@ -172,6 +178,9 @@ class network_hook_ctl
     bool is_vfs_request(const nlohmann::basic_json<>& message);
     void vfs_request_handler(const nlohmann::basic_json<>& message);
     void mime_doc_request_handler(const nlohmann::basic_json<>& message);
+    void refuse_vfs_request(const nlohmann::basic_json<>& message, const std::string& reason);
+    bool is_origin_permitted(const std::string& origin) const;
+    std::vector<std::filesystem::path> readable_roots(bool external) const;
     std::filesystem::path path_from_url(const std::string& requestUrl);
     processed_hooks apply_user_webkit_hooks(const target_url& target) const;
     std::string inject_into_document_head(const std::string& original, const std::string& content) const;
