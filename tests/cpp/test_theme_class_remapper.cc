@@ -49,8 +49,8 @@ TEST_CASE("remaps every class in a compound and descendant selector", "[theme_cl
 TEST_CASE("expands a readable name into every beta class that carried it", "[theme_class_remapper]")
 {
     auto remapper = make(beta_live());
-    CHECK(remapper.rewrite(".Title{a:b}") == ":is(.AAAAAAAAAAA-,.BBBBBBBBBBB-){a:b}");
-    CHECK(remapper.rewrite(".Solo{a:b}") == ".SSSSSSSSSSS-{a:b}");
+    CHECK(remapper.rewrite(".Title{a:b}") == ":is(.Title,.AAAAAAAAAAA-,.BBBBBBBBBBB-){a:b}");
+    CHECK(remapper.rewrite(".Solo{a:b}") == ":is(.Solo,.SSSSSSSSSSS-){a:b}");
 }
 
 TEST_CASE("keeps the literal class when beta still defines it", "[theme_class_remapper]")
@@ -254,7 +254,7 @@ TEST_CASE("rewrite_script expands readable names inside selector strings", "[the
     auto remapper = make(beta_live());
     theme_class_remapper::stats counters;
     const auto out = remapper.rewrite_script("el.querySelector('.Solo .DialogButton'); a.querySelector(\".Title\");", &counters);
-    CHECK(out == "el.querySelector('.SSSSSSSSSSS- :is(.DialogButton,.DDDDDDDDDDD-)'); a.querySelector(\":is(.AAAAAAAAAAA-,.BBBBBBBBBBB-)\");");
+    CHECK(out == "el.querySelector(':is(.Solo,.SSSSSSSSSSS-) :is(.DialogButton,.DDDDDDDDDDD-)'); a.querySelector(\":is(.Title,.AAAAAAAAAAA-,.BBBBBBBBBBB-)\");");
     CHECK(counters.expanded == 3);
 }
 
@@ -263,14 +263,14 @@ TEST_CASE("rewrite_script can leave readable names alone while still remapping h
     auto remapper = make(beta_live());
     const std::string source = "includes(\"().Title\");q(\"." + k_stable_a + "\");q(\".Title\")";
     CHECK(remapper.rewrite_script(source, nullptr, false) == "includes(\"().Title\");q(\".cGtmpwuGgRg-\");q(\".Title\")");
-    CHECK(remapper.rewrite_script(source) == "includes(\"():is(.AAAAAAAAAAA-,.BBBBBBBBBBB-)\");q(\".cGtmpwuGgRg-\");q(\":is(.AAAAAAAAAAA-,.BBBBBBBBBBB-)\")");
+    CHECK(remapper.rewrite_script(source) == "includes(\"():is(.Title,.AAAAAAAAAAA-,.BBBBBBBBBBB-)\");q(\".cGtmpwuGgRg-\");q(\":is(.Title,.AAAAAAAAAAA-,.BBBBBBBBBBB-)\")");
 }
 
 TEST_CASE("rewrite_script expands names chained after a class", "[theme_class_remapper]")
 {
     auto remapper = make(beta_live());
     const auto out = remapper.rewrite_script("q('." + k_stable_a + ".Solo')");
-    CHECK(out == "q('.cGtmpwuGgRg-.SSSSSSSSSSS-')");
+    CHECK(out == "q('.cGtmpwuGgRg-:is(.Solo,.SSSSSSSSSSS-)')");
 }
 
 TEST_CASE("rewrite_script leaves property access and dotted words in strings alone", "[theme_class_remapper]")
@@ -350,7 +350,7 @@ TEST_CASE("rewrite_script still expands selectors in the text parts of a templat
 {
     auto remapper = make(beta_live());
     const auto out = remapper.rewrite_script("q(`.Solo ${x.Title} .Solo`)");
-    CHECK(out == "q(`.SSSSSSSSSSS- ${x.Title} .SSSSSSSSSSS-`)");
+    CHECK(out == "q(`:is(.Solo,.SSSSSSSSSSS-) ${x.Title} :is(.Solo,.SSSSSSSSSSS-)`)");
 }
 
 TEST_CASE("rewrite_script handles nested templates and strings inside expressions", "[theme_class_remapper]")
@@ -358,7 +358,7 @@ TEST_CASE("rewrite_script handles nested templates and strings inside expression
     auto remapper = make(beta_live());
     const std::string script = "const s = `a ${ f(`b ${ g('.Solo') } c`, {k: 1}) } .Solo`;";
     const auto out = remapper.rewrite_script(script);
-    CHECK(out == "const s = `a ${ f(`b ${ g('.SSSSSSSSSSS-') } c`, {k: 1}) } .SSSSSSSSSSS-`;");
+    CHECK(out == "const s = `a ${ f(`b ${ g(':is(.Solo,.SSSSSSSSSSS-)') } c`, {k: 1}) } :is(.Solo,.SSSSSSSSSSS-)`;");
 }
 
 TEST_CASE("rewrite_script replaces mapped hashes inside template expressions", "[theme_class_remapper]")
@@ -383,4 +383,28 @@ TEST_CASE("readable camel case names are not mistaken for letter-only hashes", "
     theme_class_remapper::stats counters;
     remapper.rewrite(".BroadcastDetailsSection { a: b }", &counters);
     CHECK(counters.unmapped == 0);
+}
+
+TEST_CASE("rewrite_script skips regular expression literals containing a quote mark", "[theme_class_remapper]")
+{
+    auto remapper = make(beta_live());
+    const std::string script = "const ok = /^[^\"]+$/.test(v);\ninput.onkeydown = e => { if (e.key === 'Enter') e.target.Solo(); };";
+    CHECK(remapper.rewrite_script(script) == script);
+
+    const std::string single = "x = a.test(/[']/g) ? 1 : 2; return /\\/\"/.test(s); y.Title();";
+    CHECK(remapper.rewrite_script(single) == single);
+}
+
+TEST_CASE("rewrite_script still treats division as division", "[theme_class_remapper]")
+{
+    auto remapper = make(beta_live());
+    CHECK(remapper.rewrite_script("const r = a / b; q('.Solo'); const s = c / d;") == "const r = a / b; q(':is(.Solo,.SSSSSSSSSSS-)'); const s = c / d;");
+}
+
+TEST_CASE("keeps a readable name that no stylesheet defines but the table lists", "[theme_class_remapper]")
+{
+    auto remapper = make(beta_live());
+    CHECK(remapper.rewrite(".Solo { a: b }") == ":is(.Solo,.SSSSSSSSSSS-) { a: b }");
+    const auto once = remapper.rewrite(".Solo:hover, .Title > .Solo { a: b }");
+    CHECK(remapper.rewrite(once) == once);
 }

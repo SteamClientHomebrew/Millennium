@@ -334,7 +334,7 @@ main() {
 
     log "done.\n"
     log "You can now start Steam."
-    log "https://docs.steambrew.app/users/installing#post-installation."
+    log "https://docs.steambrew.app/users/getting-started/installation#post-installation"
 }
 
 main "$@"

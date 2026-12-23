@@ -61,6 +61,8 @@ static int b_has_loaded_millennium = 0;
 typedef int (*start_millennium_t)(void);
 typedef int (*stop_millennium_t)(void);
 
+static const char* get_own_directory(void);
+
 #ifdef MILLENNIUM_X64_PATH
 static const char* get_millennium_library_path(void)
 {
@@ -74,9 +76,16 @@ static const char* get_millennium_library_path(void)
 
     if (!initialized) {
         const char* env_path = getenv("MILLENNIUM_RUNTIME_PATH_X64");
+        const char* own_dir = get_own_directory();
+
         if (env_path && env_path[0]) {
             snprintf(path_buffer, sizeof(path_buffer), "%s", env_path);
-        } else {
+        } else if (own_dir) {
+            snprintf(path_buffer, sizeof(path_buffer), "%s/%s", own_dir, MILLENNIUM_X64_LIBRARY_NAME);
+            if (access(path_buffer, R_OK) != 0) path_buffer[0] = '\0';
+        }
+
+        if (!path_buffer[0]) {
             snprintf(path_buffer, sizeof(path_buffer), "%s/%s", MILLENNIUM_DEFAULT_LIBRARY_DIR, MILLENNIUM_X64_LIBRARY_NAME);
         }
         initialized = 1;
