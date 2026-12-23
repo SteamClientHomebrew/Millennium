@@ -156,29 +156,12 @@ std::string webkit_world_mgr::attach_to_target(const std::string& target_id, con
             return session_id;
         }
 
-        const auto& frame = frame_tree_result["frameTree"]["frame"];
-        std::string live_url = url;
-        if (frame.contains("url") && frame["url"].is_string()) {
-            const std::string frame_url = frame["url"].get<std::string>();
-            if (target_url(frame_url).is_valid()) {
-                live_url = frame_url;
-            }
-        }
-        if (!is_valid_target_url(live_url)) {
-            std::lock_guard<std::mutex> lock(m_targets_mutex);
-            auto it = m_attached_targets.find(target_id);
-            if (it != m_attached_targets.end()) {
-                it->second.attaching = false;
-            }
-            return session_id;
-        }
-
         /**
          * reload only if top level and steam owned. extern pages: steamdb, csstats, etc, may break on reloads.
          * it seems this reload interferes with some versions of CF turnstile.
          */
-        const bool is_top_level = !frame.contains("parentId");
-        const bool is_steam_page = target_url(live_url).is_steam_owned();
+        const bool is_top_level = !frame_tree_result["frameTree"]["frame"].contains("parentId");
+        const bool is_steam_page = target_url(url).is_steam_owned();
         const bool can_reload = is_top_level && is_steam_page;
 
 #ifdef __APPLE__
