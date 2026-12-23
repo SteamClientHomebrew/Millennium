@@ -207,6 +207,12 @@ if (window.webpackChunksteamui) {
 } else {
 	await initEsmModuleCache();
 	collectMillenniumExports();
+	if (!hookExportsPresent) {
+		logger.warn(
+			`None of the ${modules.size} loaded Steam modules carry Millennium's hook exports, so they were served unpatched. ` +
+				'Components that depend on them (Route, PanelSection, BBCodeParser, Marquee, ProgressBar, SteamSpinner) will be undefined.',
+		);
+	}
 }
 
 const naturalViews = new WeakMap<Module, Module>();

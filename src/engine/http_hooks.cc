@@ -39,11 +39,25 @@
 #include "millennium/virtfs.h"
 #include "millennium/types.h"
 #include "millennium/target_url.h"
+#include "millennium/vfs_access.h"
 
 #include <nlohmann/json_fwd.hpp>
 #include <thread>
 
 std::atomic<unsigned long long> g_hookedModuleId{ 0 };
+
+namespace
+{
+std::optional<std::string> session_id_from(const nlohmann::basic_json<>& message)
+{
+    auto it = message.find("sessionId");
+    if (it != message.end() && it->is_string()) {
+        const auto& session = it->get_ref<const std::string&>();
+        if (!session.empty()) return session;
+    }
+    return std::nullopt;
+}
+} // namespace
 
 json make_headers(const std::vector<std::pair<std::string, std::string>>& headers)
 {
@@ -106,7 +120,7 @@ bool network_hook_ctl::is_vfs_request(const nlohmann::basic_json<>& message)
     return std::any_of(std::begin(m_ftpUrls), std::end(m_ftpUrls), [&](const auto& url)
     {
         /** check if requested url is a virtual fetch */
-        return message["request"]["url"].get<std::string>().find(url) != std::string::npos;
+        return message["request"]["url"].get_ref<const std::string&>().starts_with(url);
     });
 }
 
@@ -115,8 +129,8 @@ std::filesystem::path network_hook_ctl::path_from_url(const std::string& request
     std::string_view url(requestUrl);
 
     std::string_view themes_prefix(m_themes_url);
-    if (auto pos = url.find(themes_prefix); pos != std::string_view::npos) {
-        std::string relativePath = std::string(url.substr(pos + themes_prefix.size()));
+    if (url.starts_with(themes_prefix)) {
+        std::string relativePath = std::string(url.substr(themes_prefix.size()));
         if (auto q = relativePath.find('?'); q != std::string::npos) {
             relativePath = relativePath.substr(0, q);
         }
@@ -124,16 +138,75 @@ std::filesystem::path network_hook_ctl::path_from_url(const std::string& request
     }
 
     for (std::string_view addr : m_ftpUrls) {
-        if (auto pos = url.find(addr); pos != std::string_view::npos) {
-            std::string cleaned = std::string(url.substr(0, pos)) + std::string(url.substr(pos + addr.size()));
-            return utils::url::get_path_from_url(cleaned);
+        if (url.starts_with(addr)) {
+            return utils::url::get_path_from_url(std::string(url.substr(addr.size())));
         }
     }
     return utils::url::get_path_from_url(requestUrl);
 }
 
+static std::string get_request_origin(const nlohmann::basic_json<>& message)
+{
+    const auto& request = message["request"];
+    if (!request.contains("headers") || !request["headers"].is_object()) return {};
+
+    for (const auto& [name, value] : request["headers"].items()) {
+        std::string lowered = name;
+        std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lowered == "origin" && value.is_string()) return value.get<std::string>();
+    }
+    return {};
+}
+
+void network_hook_ctl::permit_page(const std::string& url)
+{
+    const std::string origin = vfs_access::origin_of(url);
+    if (origin.empty() || is_origin_permitted(origin)) return;
+
+    std::unique_lock lock(m_permitted_pages_mtx);
+    m_permitted_pages[origin] = url;
+}
+
+bool network_hook_ctl::is_origin_permitted(const std::string& origin) const
+{
+    if (target_url(origin).is_steam_owned()) return true;
+
+    const auto hooks = get_hook_list();
+    if (target_url(origin + "/").allows_webkit_injection(hooks)) return true;
+
+    std::shared_lock lock(m_permitted_pages_mtx);
+    const auto it = m_permitted_pages.find(origin);
+    return it != m_permitted_pages.end() && target_url(it->second).allows_webkit_injection(hooks);
+}
+
+std::vector<std::filesystem::path> network_hook_ctl::readable_roots(bool external) const
+{
+    std::vector<std::filesystem::path> roots;
+    for (const auto& plugin : m_plugin_manager->get_enabled_plugins()) {
+        if (plugin.format == plugin_manager::plugin_format::star) continue;
+        roots.push_back(external ? plugin.plugin_frontend_dir.parent_path() : plugin.plugin_base_dir);
+    }
+    return roots;
+}
+
+void network_hook_ctl::refuse_vfs_request(const nlohmann::basic_json<>& message, const std::string& reason)
+{
+    const json params = {
+        { "responseCode",   http_code::FORBIDDEN },
+        { "requestId",      message["requestId"] },
+        { "responsePhrase", reason               }
+    };
+    m_cdp->send_host("Fetch.fulfillRequest", params, session_id_from(message));
+}
+
 void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message)
 {
+    const std::string origin = get_request_origin(message);
+    if (!origin.empty() && !is_origin_permitted(origin)) {
+        refuse_vfs_request(message, "millennium doesn't serve this page");
+        return;
+    }
+
     std::string fileContent;
     mime::file_type fileType = mime::file_type::UNKNOWN;
 
@@ -169,20 +242,31 @@ void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message
 
     /** Handle normal disk request */
     if (fileContent.empty()) {
-        std::filesystem::path localFilePath = this->path_from_url(strRequestFile);
+        const std::filesystem::path requestedPath = this->path_from_url(strRequestFile);
+
+        const bool external = !origin.empty() && !target_url(origin).is_steam_owned();
+        std::optional<std::filesystem::path> allowedPath;
+
+        if (!external) allowedPath = vfs_access::confine(requestedPath, { platform::get_millennium_path() / "themes" });
+        if (!allowedPath) {
+            allowedPath = vfs_access::confine(requestedPath, this->readable_roots(external));
+        }
+        if (!allowedPath) {
+            logger.warn("refused to serve '{}': not in the themes folder or an enabled plugin", strRequestFile);
+            refuse_vfs_request(message, "millennium doesn't serve this path");
+            return;
+        }
+
+        const std::filesystem::path& localFilePath = *allowedPath;
         std::ifstream localFileStream(localFilePath);
 
         bool bFailedRead = !localFileStream.is_open();
         if (bFailedRead) {
             responseCode = http_code::NOT_FOUND;
-            responseMessage = "millennium couldn't read " + platform::path_to_utf8(localFilePath);
+            responseMessage = "millennium couldn't read the file";
         }
 
         fileType = mime::get_file_type(localFilePath);
-        if (fileType == mime::file_type::UNKNOWN) {
-            const std::filesystem::path requestPath = this->path_from_url(strRequestFile);
-            fileType = mime::get_file_type(requestPath);
-        }
 
         if (is_bin_file(fileType)) {
             try {
@@ -213,9 +297,13 @@ void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message
     }
 
     std::vector<std::pair<std::string, std::string>> defaultHeaders = {
-        { "Access-Control-Allow-Origin", "*"                                 },
-        { "Content-Type",                mime::get_mime_str(fileType).data() }
+        { "Content-Type", mime::get_mime_str(fileType).data() }
     };
+
+    if (!origin.empty()) {
+        defaultHeaders.push_back({ "Access-Control-Allow-Origin", origin });
+        defaultHeaders.push_back({ "Vary", "Origin" });
+    }
 
     json headers = make_headers(defaultHeaders);
 
@@ -227,11 +315,12 @@ void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message
         { "body",            fileContent          }
     };
 
-    m_cdp->send_host("Fetch.fulfillRequest", params);
+    m_cdp->send_host("Fetch.fulfillRequest", params, session_id_from(message));
 }
 
 void network_hook_ctl::mime_doc_request_handler(const nlohmann::basic_json<>& message)
 {
+    const auto session_id = session_id_from(message);
     const std::string requestId = message.value("requestId", std::string{});
     const std::string requestUrl = message["request"]["url"].get<std::string>();
 
@@ -241,7 +330,16 @@ void network_hook_ctl::mime_doc_request_handler(const nlohmann::basic_json<>& me
 
     const std::string resourceType = message.value("resourceType", std::string{});
     if (resourceType != "Document") {
-        m_cdp->send_host("Fetch.continueResponse", params);
+        m_cdp->send_host("Fetch.continueResponse", params, session_id);
+        return;
+    }
+
+    if (!message.contains("responseStatusCode")) {
+        if (message.contains("responseErrorReason")) {
+            m_cdp->send_host("Fetch.continueResponse", params, session_id);
+        } else {
+            m_cdp->send_host("Fetch.continueRequest", params, session_id);
+        }
         return;
     }
 
@@ -250,7 +348,7 @@ void network_hook_ctl::mime_doc_request_handler(const nlohmann::basic_json<>& me
     /** check if the request URL is a do-not-hook URL. */
     target_url target(requestUrl);
     if (!target.is_safe_for_network_hooks()) {
-        m_cdp->send_host("Fetch.continueResponse", params);
+        m_cdp->send_host("Fetch.continueResponse", params, session_id);
         return;
     }
 
@@ -258,25 +356,33 @@ void network_hook_ctl::mime_doc_request_handler(const nlohmann::basic_json<>& me
 
     for (const auto& code : redirect_codes) {
         if (statusCode == code) {
-            m_cdp->send_host("Fetch.continueResponse", params);
+            m_cdp->send_host("Fetch.continueResponse", params, session_id);
             return;
         }
     }
 
     const processed_hooks hooks = apply_user_webkit_hooks(target);
     if (hooks.empty()) {
-        m_cdp->send_host("Fetch.continueResponse", params);
+        m_cdp->send_host("Fetch.continueResponse", params, session_id);
         return;
     }
 
-    auto response = m_cdp->send_host("Fetch.getResponseBody", params).get();
-
-    std::string responseBody = response.value("body", std::string{});
-    const bool isBase64 = response.value("base64Encoded", false);
-    const std::string decodedBody = isBase64 ? Base64Decode(responseBody) : responseBody;
+    std::string decodedBody;
+    try {
+        auto response = m_cdp->send_host("Fetch.getResponseBody", params, session_id).get();
+        std::string responseBody = response.value("body", std::string{});
+        const bool isBase64 = response.value("base64Encoded", false);
+        decodedBody = isBase64 ? Base64Decode(responseBody) : responseBody;
+    } catch (const cdp_cancelled&) {
+        throw;
+    } catch (const std::exception& ex) {
+        LOG_ERROR("Fetch.getResponseBody failed for '{}': {}", requestUrl, ex.what());
+        m_cdp->send_host("Fetch.continueResponse", params, session_id);
+        return;
+    }
 
     if (requestUrl.empty() || decodedBody.empty()) {
-        m_cdp->send_host("Fetch.continueResponse", params);
+        m_cdp->send_host("Fetch.continueResponse", params, session_id);
         return;
     }
 
@@ -292,7 +398,7 @@ void network_hook_ctl::mime_doc_request_handler(const nlohmann::basic_json<>& me
         { "body",            Base64Encode(patchedContent)                     }
     };
 
-    m_cdp->send_host("Fetch.fulfillRequest", fullfillParams);
+    m_cdp->send_host("Fetch.fulfillRequest", fullfillParams, session_id);
 }
 
 network_hook_ctl::processed_hooks network_hook_ctl::apply_user_webkit_hooks(const target_url& target) const
@@ -341,24 +447,8 @@ void network_hook_ctl::set_dynamic_css_provider(std::function<std::pair<std::str
     m_dynamic_css_provider = std::move(provider);
 }
 
-void network_hook_ctl::init()
+nlohmann::json network_hook_ctl::build_fetch_patterns() const
 {
-    m_cdp->on("Fetch.requestPaused", [this](const nlohmann::json& message)
-    {
-        try {
-            const std::string requestUrl = message["request"]["url"].get<std::string>();
-
-            if (this->is_vfs_request(message)) {
-                this->vfs_request_handler(message);
-                return;
-            }
-
-            this->mime_doc_request_handler(message);
-        } catch (const std::exception& ex) {
-            LOG_ERROR(ex.what());
-        }
-    });
-
     const auto hooks = { this->m_ftp_url, this->m_themes_url, this->m_legacy_hook_url, this->m_legacy_virt_js_url, this->m_legacy_virt_css_url };
 
     nlohmann::json patterns = nlohmann::json::array();
@@ -387,8 +477,60 @@ void network_hook_ctl::init()
         });
     }
 
+    return patterns;
+}
+
+void network_hook_ctl::enable_for_session(const std::string& session_id)
+{
+    if (!m_cdp || session_id.empty()) return;
+
     const auto params = nlohmann::json::object({
-        { "patterns", patterns }
+        { "patterns", build_fetch_patterns() }
+    });
+
+    try {
+        (void)m_cdp->send_host("Fetch.enable", params, session_id).get();
+    } catch (const cdp_cancelled&) {
+        throw;
+    } catch (const std::exception& e) {
+        LOG_ERROR("Exception calling Fetch.enable for session {}: {}", session_id, e.what());
+        throw;
+    } catch (...) {
+        LOG_ERROR("Unknown exception calling Fetch.enable for session {}", session_id);
+        throw;
+    }
+}
+
+void network_hook_ctl::init()
+{
+    m_cdp->on("Fetch.requestPaused", [this](const nlohmann::json& message)
+    {
+        try {
+            const std::string requestUrl = message["request"]["url"].get<std::string>();
+
+            if (this->is_vfs_request(message)) {
+                this->vfs_request_handler(message);
+                return;
+            }
+
+            this->mime_doc_request_handler(message);
+        } catch (const cdp_cancelled&) {
+            return;
+        } catch (const std::exception& ex) {
+            LOG_ERROR(ex.what());
+            if (message.contains("requestId")) {
+                const auto session_id = session_id_from(message);
+                const nlohmann::json resume = {
+                    { "requestId", message["requestId"] }
+                };
+                const char* method = (message.contains("responseStatusCode") || message.contains("responseErrorReason")) ? "Fetch.continueResponse" : "Fetch.continueRequest";
+                m_cdp->send_host(method, resume, session_id);
+            }
+        }
+    });
+
+    const auto params = nlohmann::json::object({
+        { "patterns", build_fetch_patterns() }
     });
 
     try {

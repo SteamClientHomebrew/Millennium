@@ -37,6 +37,7 @@
 #include "millennium/http.h"
 #include "millennium/encoding.h"
 #include "millennium/zip.h"
+#include "millennium/vfs_access.h"
 
 #include <fstream>
 
@@ -286,6 +287,10 @@ nlohmann::json head::theme_installer::install_theme(std::shared_ptr<theme_config
             return create_error_response("Repository name and owner cannot be empty");
         }
 
+        if (!vfs_access::is_single_name(repo)) {
+            return create_error_response("Invalid repository name");
+        }
+
         std::filesystem::path finalPath = get_themes_folder() / repo;
 
         if (!std::filesystem::exists(finalPath.parent_path())) {
@@ -406,6 +411,11 @@ bool head::theme_installer::update_theme(std::shared_ptr<theme_config_store> the
 {
     std::filesystem::path tempDir;
     try {
+        if (!vfs_access::is_single_name(native)) {
+            LOG_ERROR("Cannot update theme '{}': invalid folder name", native);
+            return false;
+        }
+
         std::filesystem::path themePath = get_themes_folder() / platform::path_from_utf8(native);
         logger.log("Updating theme '{}'", native);
 
@@ -419,6 +429,10 @@ bool head::theme_installer::update_theme(std::shared_ptr<theme_config_store> the
         std::string repo = metadata->value("repo", "");
         if (owner.empty() || repo.empty()) {
             LOG_ERROR("Cannot update theme '{}': metadata.json missing owner/repo", native);
+            return false;
+        }
+        if (!vfs_access::is_single_name(repo)) {
+            LOG_ERROR("Cannot update theme '{}': metadata.json has an invalid repo name", native);
             return false;
         }
 

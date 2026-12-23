@@ -5,11 +5,15 @@ set(TEST_SOURCES
   test_sdk_ready.cc
   plugin_deps_test.cc
   test_theme_class_remapper.cc
+  test_vfs_access.cc
+  test_ffi_access.cc
   ${CMAKE_SOURCE_DIR}/src/mep/ffi_recorder.cc
   ${CMAKE_SOURCE_DIR}/src/engine/target_url.cc
   ${CMAKE_SOURCE_DIR}/src/mep/sdk_ready_bus.cc
   ${CMAKE_SOURCE_DIR}/src/engine/plugin_deps.cc
   ${CMAKE_SOURCE_DIR}/src/engine/theme_class_remapper.cc
+  ${CMAKE_SOURCE_DIR}/src/engine/vfs_access.cc
+  ${CMAKE_SOURCE_DIR}/src/engine/ffi_access.cc
   ${CMAKE_SOURCE_DIR}/src/util/semver.cc
 )
 
@@ -39,7 +43,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (MILLENNIUM_LINUX_X64 OR MILLENNIUM_NI
 endif()
 
 if(APPLE AND MILLENNIUM_BUILD_MAIN)
-  add_executable(millennium_cdp_tests test_cdp_shutdown.cc)
+  add_executable(millennium_cdp_tests test_cdp_shutdown.cc test_network_hook_session.cc)
   target_compile_features(millennium_cdp_tests PRIVATE cxx_std_23)
   target_include_directories(millennium_cdp_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/include)
   target_link_libraries(millennium_cdp_tests PRIVATE Millennium Catch2::Catch2WithMain nlohmann_json::nlohmann_json)

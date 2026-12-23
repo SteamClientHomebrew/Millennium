@@ -309,7 +309,7 @@ const char* Plat_HookedCreateSimpleProcess(const char* cmd, bool* matched = null
     cmd_line.ensure_param("--disable-blink-features", "AutomationControlled");
 
     if (is_developer_mode) {
-        cmd_line.ensure_param("--remote-allow-origins", "*");
+        cmd_line.ensure_param("--remote-allow-origins", "http://127.0.0.1:" DEFAULT_DEVTOOLS_PORT ",http://localhost:" DEFAULT_DEVTOOLS_PORT);
         cmd_line.ensure_param("--remote-debugging-address", "127.0.0.1");
         cmd_line.ensure_param("--remote-debugging-port", DEFAULT_DEVTOOLS_PORT);
     }
