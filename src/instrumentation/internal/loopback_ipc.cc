@@ -42,6 +42,12 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <poll.h>
+#include <unistd.h>
+#include <libkern/OSByteOrder.h>
+#define htole32(x) OSSwapHostToLittleInt32(x)
+#define le32toh(x) OSSwapLittleToHostInt32(x)
 #else
 #include <unistd.h>
 #include <endian.h>
@@ -52,7 +58,29 @@ using namespace mep;
 
 #ifdef _WIN32
 using fd_t = HANDLE;
+#else
+using fd_t = int;
+#endif
 
+struct LoopbackConn
+{
+    fd_t write_fd;
+    fd_t read_fd;
+#ifdef __APPLE__
+    int stop_fd;
+    bool wait_for_io(int fd, short events) const
+    {
+        pollfd fds[] = { { fd, events, 0 }, { stop_fd, POLLIN, 0 } };
+        int result;
+        do {
+            result = poll(fds, 2, -1);
+        } while (result < 0 && errno == EINTR);
+        return result > 0 && !fds[1].revents;
+    }
+#endif
+};
+
+#ifdef _WIN32
 static inline uint32_t to_le32(uint32_t x)
 {
     return x;
@@ -62,15 +90,15 @@ static inline uint32_t from_le32(uint32_t x)
     return x;
 }
 
-static bool write_all(fd_t fd, const void* buf, size_t n)
+static bool write_all(const LoopbackConn& conn, const void* buf, size_t n)
 {
     DWORD written;
-    return WriteFile(fd, buf, static_cast<DWORD>(n), &written, nullptr) && written == static_cast<DWORD>(n);
+    return WriteFile(conn.write_fd, buf, static_cast<DWORD>(n), &written, nullptr) && written == static_cast<DWORD>(n);
 }
-static bool read_all(fd_t fd, void* buf, size_t n)
+static bool read_all(const LoopbackConn& conn, void* buf, size_t n)
 {
     DWORD got;
-    return ReadFile(fd, buf, static_cast<DWORD>(n), &got, nullptr) && got == static_cast<DWORD>(n);
+    return ReadFile(conn.read_fd, buf, static_cast<DWORD>(n), &got, nullptr) && got == static_cast<DWORD>(n);
 }
 static void close_fd(fd_t fd)
 {
@@ -78,8 +106,6 @@ static void close_fd(fd_t fd)
 }
 
 #else
-using fd_t = int;
-
 static inline uint32_t to_le32(uint32_t x)
 {
     return htole32(x);
@@ -89,22 +115,34 @@ static inline uint32_t from_le32(uint32_t x)
     return le32toh(x);
 }
 
-static bool write_all(fd_t fd, const void* buf, size_t n)
+static bool write_all(const LoopbackConn& conn, const void* buf, size_t n)
 {
     const char* p = static_cast<const char*>(buf);
     while (n > 0) {
-        ssize_t w = ::write(fd, p, n);
+#ifdef __APPLE__
+        if (!conn.wait_for_io(conn.write_fd, POLLOUT)) return false;
+#endif
+        ssize_t w = ::write(conn.write_fd, p, n);
+#ifdef __APPLE__
+        if (w < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+#endif
         if (w <= 0) return false;
         p += w;
         n -= static_cast<size_t>(w);
     }
     return true;
 }
-static bool read_all(fd_t fd, void* buf, size_t n)
+static bool read_all(const LoopbackConn& conn, void* buf, size_t n)
 {
     char* p = static_cast<char*>(buf);
     while (n > 0) {
-        ssize_t r = ::read(fd, p, n);
+#ifdef __APPLE__
+        if (!conn.wait_for_io(conn.read_fd, POLLIN)) return false;
+#endif
+        ssize_t r = ::read(conn.read_fd, p, n);
+#ifdef __APPLE__
+        if (r < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+#endif
         if (r <= 0) return false;
         p += r;
         n -= static_cast<size_t>(r);
@@ -128,26 +166,26 @@ static std::vector<uint8_t> encode_frame(const json& message)
     return frame;
 }
 
-static bool read_frame(fd_t fd, std::vector<uint8_t>& out)
+static bool read_frame(const LoopbackConn& conn, std::vector<uint8_t>& out)
 {
     uint32_t len_le = 0;
-    if (!read_all(fd, &len_le, sizeof(len_le))) return false;
+    if (!read_all(conn, &len_le, sizeof(len_le))) return false;
     const uint32_t len = from_le32(len_le);
     if (len == 0 || len > max_payload_size) return false;
     out.resize(len);
-    return read_all(fd, out.data(), len);
+    return read_all(conn, out.data(), len);
 }
 
-static void run_loopback_conn(fd_t write_fd, fd_t read_fd)
+static void run_loopback_conn(LoopbackConn conn)
 {
     enum class State { busy, pending, idle, closed };
     std::atomic<State> state{ State::pending };
     auto send = [&](const std::vector<uint8_t>& frame)
     {
-        if (write_all(write_fd, frame.data(), frame.size())) return;
+        if (write_all(conn, frame.data(), frame.size())) return;
         logger.warn("loopback IPC: write failed, dropping connection");
         state = State::closed;
-        close_fd(write_fd);
+        close_fd(conn.write_fd);
     };
 
     // notify() holds the listener lock. Only wake an idle Helper, at most once
@@ -184,7 +222,7 @@ static void run_loopback_conn(fd_t write_fd, fd_t read_fd)
 
     on_ready();
     std::vector<uint8_t> buf;
-    while (state != State::closed && read_frame(read_fd, buf)) {
+    while (state != State::closed && read_frame(conn, buf)) {
         json msg;
         try {
             msg = json::from_msgpack(buf);
@@ -222,12 +260,19 @@ static void run_loopback_conn(fd_t write_fd, fd_t read_fd)
     }
 
     notifier.remove_listener(listener);
-    if (state != State::closed) close_fd(write_fd);
-    close_fd(read_fd);
+    if (state != State::closed) close_fd(conn.write_fd);
+    close_fd(conn.read_fd);
 }
 
+#ifdef __APPLE__
+void serve_loopback_conn(int write_fd, int read_fd, int stop_fd)
+{
+    run_loopback_conn({ write_fd, read_fd, stop_fd });
+}
+#else
 void register_loopback_conn(fd_t write_fd, fd_t read_fd)
 {
     // On Windows the CreateProcess hook must return before the Helper can drain the pipe (#947).
-    std::thread(run_loopback_conn, write_fd, read_fd).detach();
+    std::thread(run_loopback_conn, LoopbackConn{ write_fd, read_fd }).detach();
 }
+#endif

@@ -34,6 +34,7 @@
 #include "millennium/cdp_api.h"
 #include "millennium/logger.h"
 #include "millennium/config.h"
+#include "millennium/ipc_method.h"
 #include "millennium/types.h"
 
 #include <variant>
@@ -54,13 +55,7 @@ class ipc_main
         logger.log("Successfully shut down ipc_main...");
     }
 
-    enum ipc_method
-    {
-        CALL_SERVER_METHOD,
-        FRONT_END_LOADED,
-        CALL_FRONTEND_METHOD,
-        PLUGIN_CONFIG
-    };
+    using ipc_method = ::ipc_method;
 
     enum config_method
     {

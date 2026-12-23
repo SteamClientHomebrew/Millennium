@@ -37,6 +37,8 @@
 #include "millennium/millennium.h"
 #include "mep/mep_hooks.h"
 
+#include <system_error>
+
 std::unique_ptr<millennium> g_millennium;
 
 millennium::millennium() : m_mep_server(m_mep_router)
@@ -103,7 +105,18 @@ void millennium::entry()
 {
     platform::health::check_health();
 
-    m_mep_server.start();
+    try {
+        m_mep_server.start();
+    } catch (const std::system_error& e) {
+        LOG_ERROR("MEP server failed to start, continuing without it: {} (code {})", e.what(), e.code().value());
+#ifdef _WIN32
+        if (e.code().value() == 10047) {
+            LOG_ERROR("AF_UNIX is not available in the Winsock catalog. Running 'netsh winsock reset' from an elevated prompt and restarting Windows may restore it.");
+        }
+#endif
+    } catch (const std::exception& e) {
+        LOG_ERROR("MEP server failed to start, continuing without it: {}", e.what());
+    }
 
     m_plugin_loader->start_plugin_backends();
     m_plugin_loader->start_plugin_frontends();
