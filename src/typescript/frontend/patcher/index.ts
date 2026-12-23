@@ -161,7 +161,7 @@ export function patchMissedDocuments() {
 }
 
 let resolveConfigReady: () => void;
-const configReady: Promise<void> = new Promise(res => { resolveConfigReady = res; });
+export const configReady: Promise<void> = new Promise(res => { resolveConfigReady = res; });
 
 export function signalConfigReady() { resolveConfigReady(); }
 
