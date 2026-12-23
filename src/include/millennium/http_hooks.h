@@ -89,6 +89,7 @@ class network_hook_ctl
     };
 
     void init();
+    void enable_for_session(const std::string& session_id);
     unsigned long long add_hook(const hook_t& hook);
     bool remove_hook(unsigned long long hookId);
     std::vector<hook_item> get_hook_list() const;
@@ -175,6 +176,7 @@ class network_hook_ctl
     /** list of all FTP related urls */
     const std::vector<const char*> m_ftpUrls = { this->m_ftp_url, this->m_themes_url, this->m_legacy_virt_js_url, this->m_legacy_virt_css_url, this->m_legacy_hook_url };
 
+    nlohmann::json build_fetch_patterns() const;
     bool is_vfs_request(const nlohmann::basic_json<>& message);
     void vfs_request_handler(const nlohmann::basic_json<>& message);
     void mime_doc_request_handler(const nlohmann::basic_json<>& message);

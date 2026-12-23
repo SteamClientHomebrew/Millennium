@@ -85,7 +85,8 @@ class webkit_world_mgr
 
     /** kick off discovery and attach to existing targets */
     void initialize();
-    void attach_to_target(const std::string& target_id, const std::string& url);
+    std::string attach_to_target(const std::string& target_id, const std::string& url);
+    void detach_session(const std::string& session_id);
     void expose_millennium_to_ctx(const std::string& session_id, bool can_reload, bool is_steam_page);
     void expose_plugins_to_website(const std::string& target_id, const std::string& url);
     void run_in_isolated_world(const std::string& session_id, const std::string& name, const std::string& script, bool run_now);

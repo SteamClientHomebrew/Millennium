@@ -46,6 +46,19 @@
 
 std::atomic<unsigned long long> g_hookedModuleId{ 0 };
 
+namespace
+{
+std::optional<std::string> session_id_from(const nlohmann::basic_json<>& message)
+{
+    auto it = message.find("sessionId");
+    if (it != message.end() && it->is_string()) {
+        const auto& session = it->get_ref<const std::string&>();
+        if (!session.empty()) return session;
+    }
+    return std::nullopt;
+}
+} // namespace
+
 json make_headers(const std::vector<std::pair<std::string, std::string>>& headers)
 {
     json j_headers = json::array();
@@ -183,7 +196,7 @@ void network_hook_ctl::refuse_vfs_request(const nlohmann::basic_json<>& message,
         { "requestId",      message["requestId"] },
         { "responsePhrase", reason               }
     };
-    m_cdp->send_host("Fetch.fulfillRequest", params);
+    m_cdp->send_host("Fetch.fulfillRequest", params, session_id_from(message));
 }
 
 void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message)
@@ -302,11 +315,12 @@ void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message
         { "body",            fileContent          }
     };
 
-    m_cdp->send_host("Fetch.fulfillRequest", params);
+    m_cdp->send_host("Fetch.fulfillRequest", params, session_id_from(message));
 }
 
 void network_hook_ctl::mime_doc_request_handler(const nlohmann::basic_json<>& message)
 {
+    const auto session_id = session_id_from(message);
     const std::string requestId = message.value("requestId", std::string{});
     const std::string requestUrl = message["request"]["url"].get<std::string>();
 
@@ -316,7 +330,16 @@ void network_hook_ctl::mime_doc_request_handler(const nlohmann::basic_json<>& me
 
     const std::string resourceType = message.value("resourceType", std::string{});
     if (resourceType != "Document") {
-        m_cdp->send_host("Fetch.continueResponse", params);
+        m_cdp->send_host("Fetch.continueResponse", params, session_id);
+        return;
+    }
+
+    if (!message.contains("responseStatusCode")) {
+        if (message.contains("responseErrorReason")) {
+            m_cdp->send_host("Fetch.continueResponse", params, session_id);
+        } else {
+            m_cdp->send_host("Fetch.continueRequest", params, session_id);
+        }
         return;
     }
 
@@ -325,7 +348,7 @@ void network_hook_ctl::mime_doc_request_handler(const nlohmann::basic_json<>& me
     /** check if the request URL is a do-not-hook URL. */
     target_url target(requestUrl);
     if (!target.is_safe_for_network_hooks()) {
-        m_cdp->send_host("Fetch.continueResponse", params);
+        m_cdp->send_host("Fetch.continueResponse", params, session_id);
         return;
     }
 
@@ -333,25 +356,33 @@ void network_hook_ctl::mime_doc_request_handler(const nlohmann::basic_json<>& me
 
     for (const auto& code : redirect_codes) {
         if (statusCode == code) {
-            m_cdp->send_host("Fetch.continueResponse", params);
+            m_cdp->send_host("Fetch.continueResponse", params, session_id);
             return;
         }
     }
 
     const processed_hooks hooks = apply_user_webkit_hooks(target);
     if (hooks.empty()) {
-        m_cdp->send_host("Fetch.continueResponse", params);
+        m_cdp->send_host("Fetch.continueResponse", params, session_id);
         return;
     }
 
-    auto response = m_cdp->send_host("Fetch.getResponseBody", params).get();
-
-    std::string responseBody = response.value("body", std::string{});
-    const bool isBase64 = response.value("base64Encoded", false);
-    const std::string decodedBody = isBase64 ? Base64Decode(responseBody) : responseBody;
+    std::string decodedBody;
+    try {
+        auto response = m_cdp->send_host("Fetch.getResponseBody", params, session_id).get();
+        std::string responseBody = response.value("body", std::string{});
+        const bool isBase64 = response.value("base64Encoded", false);
+        decodedBody = isBase64 ? Base64Decode(responseBody) : responseBody;
+    } catch (const cdp_cancelled&) {
+        throw;
+    } catch (const std::exception& ex) {
+        LOG_ERROR("Fetch.getResponseBody failed for '{}': {}", requestUrl, ex.what());
+        m_cdp->send_host("Fetch.continueResponse", params, session_id);
+        return;
+    }
 
     if (requestUrl.empty() || decodedBody.empty()) {
-        m_cdp->send_host("Fetch.continueResponse", params);
+        m_cdp->send_host("Fetch.continueResponse", params, session_id);
         return;
     }
 
@@ -367,7 +398,7 @@ void network_hook_ctl::mime_doc_request_handler(const nlohmann::basic_json<>& me
         { "body",            Base64Encode(patchedContent)                     }
     };
 
-    m_cdp->send_host("Fetch.fulfillRequest", fullfillParams);
+    m_cdp->send_host("Fetch.fulfillRequest", fullfillParams, session_id);
 }
 
 network_hook_ctl::processed_hooks network_hook_ctl::apply_user_webkit_hooks(const target_url& target) const
@@ -416,24 +447,8 @@ void network_hook_ctl::set_dynamic_css_provider(std::function<std::pair<std::str
     m_dynamic_css_provider = std::move(provider);
 }
 
-void network_hook_ctl::init()
+nlohmann::json network_hook_ctl::build_fetch_patterns() const
 {
-    m_cdp->on("Fetch.requestPaused", [this](const nlohmann::json& message)
-    {
-        try {
-            const std::string requestUrl = message["request"]["url"].get<std::string>();
-
-            if (this->is_vfs_request(message)) {
-                this->vfs_request_handler(message);
-                return;
-            }
-
-            this->mime_doc_request_handler(message);
-        } catch (const std::exception& ex) {
-            LOG_ERROR(ex.what());
-        }
-    });
-
     const auto hooks = { this->m_ftp_url, this->m_themes_url, this->m_legacy_hook_url, this->m_legacy_virt_js_url, this->m_legacy_virt_css_url };
 
     nlohmann::json patterns = nlohmann::json::array();
@@ -462,8 +477,60 @@ void network_hook_ctl::init()
         });
     }
 
+    return patterns;
+}
+
+void network_hook_ctl::enable_for_session(const std::string& session_id)
+{
+    if (!m_cdp || session_id.empty()) return;
+
     const auto params = nlohmann::json::object({
-        { "patterns", patterns }
+        { "patterns", build_fetch_patterns() }
+    });
+
+    try {
+        (void)m_cdp->send_host("Fetch.enable", params, session_id).get();
+    } catch (const cdp_cancelled&) {
+        throw;
+    } catch (const std::exception& e) {
+        LOG_ERROR("Exception calling Fetch.enable for session {}: {}", session_id, e.what());
+        throw;
+    } catch (...) {
+        LOG_ERROR("Unknown exception calling Fetch.enable for session {}", session_id);
+        throw;
+    }
+}
+
+void network_hook_ctl::init()
+{
+    m_cdp->on("Fetch.requestPaused", [this](const nlohmann::json& message)
+    {
+        try {
+            const std::string requestUrl = message["request"]["url"].get<std::string>();
+
+            if (this->is_vfs_request(message)) {
+                this->vfs_request_handler(message);
+                return;
+            }
+
+            this->mime_doc_request_handler(message);
+        } catch (const cdp_cancelled&) {
+            return;
+        } catch (const std::exception& ex) {
+            LOG_ERROR(ex.what());
+            if (message.contains("requestId")) {
+                const auto session_id = session_id_from(message);
+                const nlohmann::json resume = {
+                    { "requestId", message["requestId"] }
+                };
+                const char* method = (message.contains("responseStatusCode") || message.contains("responseErrorReason")) ? "Fetch.continueResponse" : "Fetch.continueRequest";
+                m_cdp->send_host(method, resume, session_id);
+            }
+        }
+    });
+
+    const auto params = nlohmann::json::object({
+        { "patterns", build_fetch_patterns() }
     });
 
     try {

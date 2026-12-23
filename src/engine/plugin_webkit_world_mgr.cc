@@ -82,10 +82,23 @@ bool webkit_world_mgr::is_valid_target_url(const std::string& url) const
     return target_url(url).allows_webkit_injection(m_network_hook_ctl->get_hook_list());
 }
 
-void webkit_world_mgr::attach_to_target(const std::string& target_id, const std::string& url)
+void webkit_world_mgr::detach_session(const std::string& session_id)
+{
+    if (session_id.empty() || m_shutdown.load(std::memory_order_acquire) || !m_client->is_session_active(session_id)) {
+        return;
+    }
+    try {
+        (void)m_client->send_host("Target.detachFromTarget", json{ { "sessionId", session_id } }).get();
+    } catch (const cdp_cancelled&) {
+    } catch (const std::exception& e) {
+        LOG_ERROR("webkit_world_mgr: failed to detach session {}: {}", session_id, e.what());
+    }
+}
+
+std::string webkit_world_mgr::attach_to_target(const std::string& target_id, const std::string& url)
 {
     if (m_shutdown.load(std::memory_order_acquire)) {
-        return;
+        return {};
     }
     {
         std::lock_guard<std::mutex> lock(m_targets_mutex);
@@ -93,12 +106,14 @@ void webkit_world_mgr::attach_to_target(const std::string& target_id, const std:
 
         if (!inserted) {
             if (it->second.attaching || !it->second.session_id.empty()) {
-                return;
+                return {};
             }
             it->second.attaching = true;
         }
     }
 
+    /** set while the session isn't tracked in m_attached_targets, so the caller can detach it */
+    std::string uncommitted;
     try {
         const json attach_params = {
             { "targetId", target_id },
@@ -114,10 +129,11 @@ void webkit_world_mgr::attach_to_target(const std::string& target_id, const std:
             if (it != m_attached_targets.end()) {
                 it->second.attaching = false;
             }
-            return;
+            return {};
         }
 
-        std::string session_id = attach_result["sessionId"].get<std::string>();
+        const std::string session_id = attach_result["sessionId"].get<std::string>();
+        uncommitted = session_id;
 
         m_client->send_host("Runtime.enable", json::object(), session_id).get();
         m_client->send_host("Page.enable", json::object(), session_id).get();
@@ -137,26 +153,36 @@ void webkit_world_mgr::attach_to_target(const std::string& target_id, const std:
             if (it != m_attached_targets.end()) {
                 it->second.attaching = false;
             }
-            return;
+            return session_id;
         }
 
         /**
          * reload only if top level and steam owned. extern pages: steamdb, csstats, etc, may break on reloads.
          * it seems this reload interferes with some versions of CF turnstile.
          */
-        bool is_top_level = !frame_tree_result["frameTree"]["frame"].contains("parentId");
+        const bool is_top_level = !frame_tree_result["frameTree"]["frame"].contains("parentId");
         const bool is_steam_page = target_url(url).is_steam_owned();
-        bool can_reload = is_top_level && is_steam_page;
+        const bool can_reload = is_top_level && is_steam_page;
+
+#ifdef __APPLE__
+        /**
+         * the macOS CDP bridge is bound to a single browser host, so the root Fetch.enable never sees
+         * requests from other targets. it stays on for the whole session, the patterns only match
+         * Steam documents and Millennium's own hosts.
+         */
+        m_network_hook_ctl->enable_for_session(session_id);
+#endif
 
         {
             std::lock_guard<std::mutex> lock(m_targets_mutex);
             auto it = m_attached_targets.find(target_id);
-            if (it == m_attached_targets.end()) return;
+            if (it == m_attached_targets.end()) return session_id;
             if (!m_client->is_session_active(session_id)) {
                 m_attached_targets.erase(it);
-                return;
+                return {};
             }
             it->second = target_context{ session_id, {}, false };
+            uncommitted.clear();
         }
         expose_millennium_to_ctx(session_id, can_reload, is_steam_page);
 
@@ -166,11 +192,13 @@ void webkit_world_mgr::attach_to_target(const std::string& target_id, const std:
             m_network_hook_ctl->permit_page(current_url);
             expose_plugins_to_website(target_id, current_url);
         }
+        return {};
 
     } catch (const cdp_cancelled&) {
         /** if the target died before we could attach, that's totally fine. */
         std::lock_guard<std::mutex> lock(m_targets_mutex);
         m_attached_targets.erase(target_id);
+        return {};
     } catch (const std::exception& e) {
         LOG_ERROR("webkit_world_mgr: exception while attaching to target {}: {}", target_id, e.what());
 
@@ -179,6 +207,7 @@ void webkit_world_mgr::attach_to_target(const std::string& target_id, const std:
         if (it != m_attached_targets.end()) {
             it->second.attaching = false;
         }
+        return uncommitted;
     }
 }
 
@@ -404,10 +433,13 @@ void webkit_world_mgr::target_create_hdlr(const json& params)
             m_attachments_in_flight.erase(target_id);
             return;
         }
-        attach_to_target(target_id, url);
+        const std::string uncommitted = attach_to_target(target_id, url);
 
-        std::lock_guard<std::mutex> lock(m_inflight_mutex);
-        m_attachments_in_flight.erase(target_id);
+        {
+            std::lock_guard<std::mutex> lock(m_inflight_mutex);
+            m_attachments_in_flight.erase(target_id);
+        }
+        detach_session(uncommitted);
     }
 }
 
@@ -470,15 +502,13 @@ void webkit_world_mgr::target_change_hdlr(const json& params)
         return;
     }
     {
-        if (m_shutdown.load(std::memory_order_acquire)) {
+        const std::string uncommitted = attach_to_target(target_id, url);
+
+        {
             std::lock_guard<std::mutex> lock(m_inflight_mutex);
             m_attachments_in_flight.erase(target_id);
-            return;
         }
-        attach_to_target(target_id, url);
-
-        std::lock_guard<std::mutex> lock(m_inflight_mutex);
-        m_attachments_in_flight.erase(target_id);
+        detach_session(uncommitted);
     }
 }
 
