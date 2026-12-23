@@ -92,6 +92,9 @@ class network_hook_ctl
     void enable_for_session(const std::string& session_id);
     unsigned long long add_hook(const hook_t& hook);
     bool remove_hook(unsigned long long hookId);
+    /** swap one set of hooks for another in a single step, so a loading page never sees neither.
+        the new ones go first, so styles added by plugins still win over the theme's. returns the new ids */
+    std::vector<unsigned long long> replace_hooks(const std::vector<unsigned long long>& old_ids, std::vector<hook_t> hooks);
     std::vector<hook_item> get_hook_list() const;
 
     void set_dynamic_css_provider(std::function<std::pair<std::string, std::string>()> provider);

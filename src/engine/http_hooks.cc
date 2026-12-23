@@ -115,6 +115,26 @@ bool network_hook_ctl::remove_hook(unsigned long long moduleId)
     return m_hook_list_ptr->size() < originalSize;
 }
 
+std::vector<unsigned long long> network_hook_ctl::replace_hooks(const std::vector<unsigned long long>& old_ids, std::vector<hook_t> hooks)
+{
+    std::unique_lock<std::shared_mutex> lock(m_hook_list_mtx);
+    if (!m_hook_list_ptr) return {};
+
+    std::erase_if(*m_hook_list_ptr, [&old_ids](const hook_item& item)
+    {
+        return std::find(old_ids.begin(), old_ids.end(), item.id) != old_ids.end();
+    });
+
+    std::vector<unsigned long long> new_ids;
+    std::vector<hook_item> items;
+    for (auto& hook : hooks) {
+        new_ids.push_back(g_hookedModuleId.fetch_add(1));
+        items.push_back({ std::move(hook), new_ids.back() });
+    }
+    m_hook_list_ptr->insert(m_hook_list_ptr->begin(), std::make_move_iterator(items.begin()), std::make_move_iterator(items.end()));
+    return new_ids;
+}
+
 bool network_hook_ctl::is_vfs_request(const nlohmann::basic_json<>& message)
 {
     return std::any_of(std::begin(m_ftpUrls), std::end(m_ftpUrls), [&](const auto& url)

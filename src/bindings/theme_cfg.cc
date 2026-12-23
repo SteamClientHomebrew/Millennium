@@ -64,8 +64,7 @@ head::theme_config_store::~theme_config_store()
 
 void head::theme_config_store::on_config_change_hdlr()
 {
-    validate_theme();
-    m_theme_webkit_mgr->unregister_all();
+    m_theme_webkit_mgr->unregister_plugin_hooks();
     setup_theme_hooks();
 }
 
@@ -206,17 +205,37 @@ nlohmann::ordered_json head::theme_config_store::get_active_theme()
 
 void head::theme_config_store::setup_theme_hooks()
 {
-    theme_data = get_active_theme();
-    active_theme_name = CONFIG.get({ "themes", "activeTheme" }).get<std::string>();
+    uint64_t rebuild;
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        rebuild = ++m_last_rebuild;
+    }
 
+    validate_theme();
     setup_conditionals();
-    start_webkit_hook(theme_data, active_theme_name);
+
+    nlohmann::json theme = get_active_theme();
+    std::string name = theme.contains("native") ? theme["native"].get<std::string>() : CONFIG.get({ "themes", "activeTheme" }).get<std::string>();
+    auto hooks = get_webkit_hooks(theme, name);
+
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        /** a rebuild that started later has read a newer config, don't replace its result with this one */
+        if (rebuild > m_applied_rebuild) {
+            m_applied_rebuild = rebuild;
+            theme_data = std::move(theme);
+            active_theme_name = std::move(name);
+            m_theme_webkit_mgr->set_theme_hooks(std::move(hooks));
+        }
+    }
+
     setup_colors();
 }
 
-void head::theme_config_store::start_webkit_hook(const nlohmann::json& theme, const std::string& name)
+std::vector<network_hook_ctl::hook_t> head::theme_config_store::get_webkit_hooks(const nlohmann::json& theme, const std::string& name)
 {
-    if (theme.contains("failed")) return;
+    std::vector<network_hook_ctl::hook_t> hooks;
+    if (theme.contains("failed")) return hooks;
 
     const std::filesystem::path theme_folder = platform::path_from_utf8(name);
     std::vector<std::string> cssItems = {
@@ -225,21 +244,23 @@ void head::theme_config_store::start_webkit_hook(const nlohmann::json& theme, co
     };
 
     for (const auto& item : cssItems) {
-        if (theme["data"].contains(item)) {
-            m_theme_webkit_mgr->add_browser_hook(platform::path_to_utf8(theme_folder / platform::path_from_utf8(theme["data"][item].get<std::string>())), ".*", network_hook_ctl::TagTypes::STYLESHEET);
+        if (theme["data"].contains(item) && theme["data"][item].is_string()) {
+            hooks.push_back({ platform::path_to_utf8(theme_folder / platform::path_from_utf8(theme["data"][item].get<std::string>())), std::regex(".*"), network_hook_ctl::TagTypes::STYLESHEET });
         }
     }
 
-    if (theme["data"].contains("webkitJS")) {
-        m_theme_webkit_mgr->add_browser_hook(platform::path_to_utf8(theme_folder / platform::path_from_utf8(theme["data"]["webkitJS"].get<std::string>())), ".*", network_hook_ctl::TagTypes::JAVASCRIPT);
+    if (theme["data"].contains("webkitJS") && theme["data"]["webkitJS"].is_string()) {
+        hooks.push_back({ platform::path_to_utf8(theme_folder / platform::path_from_utf8(theme["data"]["webkitJS"].get<std::string>())), std::regex(".*"), network_hook_ctl::TagTypes::JAVASCRIPT });
     }
 
-    m_theme_webkit_mgr->add_conditional_data(theme["data"], name);
+    m_theme_webkit_mgr->add_conditional_data(theme["data"], name, hooks);
+    return hooks;
 }
 
 void head::theme_config_store::setup_colors()
 {
     nlohmann::json all_themes = head::Themes::FindAllThemes();
+    std::map<std::string, nlohmann::json> all_colors;
 
     for (auto& theme : all_themes) {
         if (theme.contains("failed") || !theme.contains("data") || !theme["data"].contains("RootColors")) {
@@ -250,14 +271,14 @@ void head::theme_config_store::setup_colors()
         std::string rootFile = theme["data"]["RootColors"].get<std::string>();
         const auto colorsPath = platform::get_millennium_path() / "themes" / platform::path_from_utf8(nativeName) / platform::path_from_utf8(rootFile);
 
-        colors[nativeName] = head::css_parser::parse_root_colors(colorsPath);
+        all_colors[nativeName] = head::css_parser::parse_root_colors(colorsPath);
 
         if (CONFIG.get({ "themes", "themeColors" }, nullptr).is_null()) CONFIG.set({ "themes", "themeColors" }, nlohmann::json::object(), /*skipPropagation=*/true);
 
         if (CONFIG.get({ "themes", "themeColors", nativeName }, nullptr).is_null())
             CONFIG.set({ "themes", "themeColors", nativeName }, nlohmann::json::object(), /*skipPropagation=*/true);
 
-        for (auto& color : colors[nativeName]) {
+        for (auto& color : all_colors[nativeName]) {
             if (!color.contains("color") || !color["color"].is_string()) {
                 continue;
             }
@@ -286,13 +307,22 @@ void head::theme_config_store::setup_colors()
         }
     }
 
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        colors = std::move(all_colors);
+    }
+
     CONFIG.save_to_disk();
 }
 
 nlohmann::json head::theme_config_store::get_colors()
 {
     std::string root = ":root {";
-    std::string name = active_theme_name;
+    std::string name;
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        name = active_theme_name;
+    }
 
     if (!CONFIG.get({ "themes", "themeColors", name }).is_object()) return ":root {}";
 
@@ -317,12 +347,18 @@ nlohmann::json head::theme_config_store::get_colors()
 
 nlohmann::json head::theme_config_store::get_color_options(const std::string& theme_name)
 {
-    if (colors.find(theme_name) == colors.end()) {
+    std::optional<nlohmann::json> theme_colors;
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        if (const auto it = colors.find(theme_name); it != colors.end()) theme_colors = it->second;
+    }
+
+    if (!theme_colors) {
         logger.warn("No root colors found for theme: {}", theme_name);
         return nlohmann::json::array();
     }
 
-    nlohmann::json root_colors = colors[theme_name];
+    nlohmann::json root_colors = std::move(*theme_colors);
     auto saved_colors = CONFIG.get({ "themes", "themeColors", theme_name });
 
     for (auto& color : root_colors) {
@@ -442,8 +478,9 @@ nlohmann::json head::theme_config_store::set_condition(const std::string& theme,
     CONFIG.save_to_disk();
 
     /** the store and community pages are styled by hooks that were picked for the old value, so set them up again.
-        done here and not through propagation, which would hold the config lock while the themes are read from disk */
-    on_config_change_hdlr();
+        done here and not through propagation, which would hold the config lock while the themes are read from disk.
+        hooks added by plugins are left alone, nothing would add them back */
+    setup_theme_hooks();
 
     return {
         { "success", true }  /** just assume it worked, too laze to impl :) */
@@ -459,12 +496,20 @@ std::string head::theme_config_store::get_theme_conditionals()
 
 std::string head::theme_config_store::get_slider_css()
 {
-    if (theme_data.contains("failed") || !theme_data.contains("data")) return ":root {}";
+    std::string theme_name;
+    nlohmann::json theme;
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        theme_name = active_theme_name;
+        theme = theme_data;
+    }
 
-    const auto& conditions = theme_data["data"].value("Conditions", nlohmann::json::object());
+    if (theme.contains("failed") || !theme.contains("data")) return ":root {}";
+
+    const auto& conditions = theme["data"].value("Conditions", nlohmann::json::object());
     if (!conditions.is_object() || conditions.empty()) return ":root {}";
 
-    const auto saved = CONFIG.get({ "themes", "conditions", active_theme_name }, nlohmann::json::object());
+    const auto saved = CONFIG.get({ "themes", "conditions", theme_name }, nlohmann::json::object());
     if (!saved.is_object()) return ":root {}";
 
     std::string root = ":root {";
