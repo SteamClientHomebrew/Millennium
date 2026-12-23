@@ -123,19 +123,24 @@ pub fn init<F: Fn(Vec<PatchDef>) + Send + 'static>(
 ) {
     WRITE_CH.set(Mutex::new(write_file)).ok();
 
-    std::thread::spawn(move || loop {
-        match read_frame(&mut read_file) {
-            Ok(frame) => {
-                let val = match rmp_serde::from_slice::<Value>(&frame) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-                if val.get("type").and_then(|t| t.as_str()) == Some("patch_list") {
+    let ready = rmp_serde::to_vec_named(&serde_json::json!({"type": "patch_list_ready"}))
+        .expect("serialize patch_list_ready");
+    std::thread::spawn(move || {
+        while let Ok(frame) = read_frame(&mut read_file) {
+            // The host waits for a reply before it sends another list, even if this one is unreadable.
+            let Ok(val) = rmp_serde::from_slice::<Value>(&frame) else {
+                send_frame(&ready);
+                continue;
+            };
+            match val.get("type").and_then(Value::as_str) {
+                Some("patch_list") => {
                     let defs = val.get("patches").map(parse_patch_list).unwrap_or_default();
                     on_patch_list(defs);
                 }
+                Some("patch_list_changed") => {}
+                _ => continue,
             }
-            Err(_) => break,
+            send_frame(&ready);
         }
     });
 }
