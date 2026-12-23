@@ -58,6 +58,7 @@ static constexpr const char* k_steam_tlds[] = {
     "steampowered.com", "steamcommunity.com", "steamgames.com", "steam-chat.com", "steamstatic.com",
 };
 static constexpr const char* k_steam_loopback = "steamloopback.host";
+static constexpr const char* k_steam_checkout = "checkout.steampowered.com";
 
 class target_url;
 class network_hook_ctl
@@ -88,14 +89,20 @@ class network_hook_ctl
     };
 
     void init();
+    void enable_for_session(const std::string& session_id);
     unsigned long long add_hook(const hook_t& hook);
     bool remove_hook(unsigned long long hookId);
+    /** swap one set of hooks for another in a single step, so a loading page never sees neither.
+        the new ones go first, so styles added by plugins still win over the theme's. returns the new ids */
+    std::vector<unsigned long long> replace_hooks(const std::vector<unsigned long long>& old_ids, std::vector<hook_t> hooks);
     std::vector<hook_item> get_hook_list() const;
 
     void set_dynamic_css_provider(std::function<std::pair<std::string, std::string>()> provider);
 
     void register_virtual_resource(const std::string& url, std::function<std::string()> producer);
     void unregister_virtual_resource(const std::string& url);
+
+    void permit_page(const std::string& url);
 
     void shutdown();
     const char* get_ftp_url() const
@@ -158,6 +165,9 @@ class network_hook_ctl
     std::unique_ptr<thread_pool> m_thread_pool;
     std::shared_ptr<std::vector<hook_item>> m_hook_list_ptr;
 
+    mutable std::shared_mutex m_permitted_pages_mtx;
+    std::unordered_map<std::string, std::string> m_permitted_pages;
+
     const char* m_ftp_url = "https://millennium.ftp/";
     const char* m_themes_url = "https://millennium.host/v1/themes/";
 
@@ -169,9 +179,13 @@ class network_hook_ctl
     /** list of all FTP related urls */
     const std::vector<const char*> m_ftpUrls = { this->m_ftp_url, this->m_themes_url, this->m_legacy_virt_js_url, this->m_legacy_virt_css_url, this->m_legacy_hook_url };
 
+    nlohmann::json build_fetch_patterns() const;
     bool is_vfs_request(const nlohmann::basic_json<>& message);
     void vfs_request_handler(const nlohmann::basic_json<>& message);
     void mime_doc_request_handler(const nlohmann::basic_json<>& message);
+    void refuse_vfs_request(const nlohmann::basic_json<>& message, const std::string& reason);
+    bool is_origin_permitted(const std::string& origin) const;
+    std::vector<std::filesystem::path> readable_roots(bool external) const;
     std::filesystem::path path_from_url(const std::string& requestUrl);
     processed_hooks apply_user_webkit_hooks(const target_url& target) const;
     std::string inject_into_document_head(const std::string& original, const std::string& content) const;

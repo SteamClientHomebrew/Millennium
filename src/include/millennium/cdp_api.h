@@ -108,6 +108,8 @@ class cdp_client : public std::enable_shared_from_this<cdp_client>
      */
     int on(const std::string& event, event_callback callback);
 
+    static constexpr const char* caller_context_key = "millenniumCallerContext";
+
     /** remove a specific event listener by its registration token */
     void off(int token);
 
@@ -181,6 +183,8 @@ class cdp_client : public std::enable_shared_from_this<cdp_client>
     std::unordered_map<std::string, session_owner> m_sessions;
     std::unordered_set<std::string> m_closed_targets;
     std::unordered_set<std::string> m_closed_sessions;
+
+    std::unordered_map<std::string, std::unordered_map<int, json>> m_execution_contexts;
     using cancelled_requests = std::vector<std::shared_ptr<async_request>>;
     bool owner_closed_locked(const async_request& request) const;
     bool bind_session_locked(const std::string& session, const std::string& target, const std::string& parent);
@@ -188,6 +192,7 @@ class cdp_client : public std::enable_shared_from_this<cdp_client>
     std::exception_ptr cancellation_locked(const async_request& request, const std::string& reason, std::optional<int> code = std::nullopt) const;
     static void fail_request(const std::shared_ptr<async_request>& request, std::exception_ptr error);
     void process_lifecycle(const std::string& method, const json& params, const std::string& parent);
+    void track_execution_contexts(const std::string& method, json& params, const std::string& session);
 
     /** event subscriptions (e.g., "Page.frameNavigated"). multiple listeners per event */
     struct event_listener

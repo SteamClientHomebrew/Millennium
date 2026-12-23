@@ -30,6 +30,7 @@
 
 #include "head/webkit.h"
 #include "millennium/config.h"
+#include "millennium/filesystem.h"
 #include "millennium/http_hooks.h"
 #include "millennium/logger.h"
 #include "nlohmann/json_fwd.hpp"
@@ -41,13 +42,16 @@ head::theme_webkit_mgr::theme_webkit_mgr(std::shared_ptr<plugin_manager> plugin_
 {
 }
 
-void head::theme_webkit_mgr::unregister_all()
+void head::theme_webkit_mgr::unregister_plugin_hooks()
 {
-    for (auto& id : m_registered_hooks) {
-        m_network_hook_ctl->remove_hook(id);
-    }
+    std::lock_guard<std::mutex> lock(m_hooks_mutex);
+    m_plugin_hooks = m_network_hook_ctl->replace_hooks(m_plugin_hooks, {});
+}
 
-    m_registered_hooks.clear();
+void head::theme_webkit_mgr::set_theme_hooks(std::vector<network_hook_ctl::hook_t> hooks)
+{
+    std::lock_guard<std::mutex> lock(m_hooks_mutex);
+    m_theme_hooks = m_network_hook_ctl->replace_hooks(m_theme_hooks, std::move(hooks));
 }
 
 std::vector<head::theme_webkit_mgr::webkit_item> head::theme_webkit_mgr::parse_conditional_data(const nlohmann::json& conditional_patches, const std::string& theme_name)
@@ -125,33 +129,37 @@ std::vector<head::theme_webkit_mgr::webkit_item> head::theme_webkit_mgr::parse_c
 
 unsigned long long head::theme_webkit_mgr::add_browser_hook(const std::string& path, const std::string& regex, network_hook_ctl::TagTypes type)
 {
-    unsigned long long hook_id = m_network_hook_ctl->add_hook({ path, std::regex(regex), type });
-    m_registered_hooks.push_back(hook_id);
+    const network_hook_ctl::hook_t hook{ path, std::regex(regex), type };
+
+    std::lock_guard<std::mutex> lock(m_hooks_mutex);
+    unsigned long long hook_id = m_network_hook_ctl->add_hook(hook);
+    m_plugin_hooks.push_back(hook_id);
     return hook_id;
 }
 
 bool head::theme_webkit_mgr::remove_browser_hook(unsigned long long hookId)
 {
-    auto it = std::find(m_registered_hooks.begin(), m_registered_hooks.end(), hookId);
-    if (it != m_registered_hooks.end()) {
-        m_registered_hooks.erase(it);
+    std::lock_guard<std::mutex> lock(m_hooks_mutex);
+    auto it = std::find(m_plugin_hooks.begin(), m_plugin_hooks.end(), hookId);
+    if (it != m_plugin_hooks.end()) {
+        m_plugin_hooks.erase(it);
         return m_network_hook_ctl->remove_hook(hookId);
     }
     return false;
 }
 
-void head::theme_webkit_mgr::add_conditional_data(const nlohmann::json& data, const std::string& theme_name)
+void head::theme_webkit_mgr::add_conditional_data(const nlohmann::json& data, const std::string& theme_name, std::vector<network_hook_ctl::hook_t>& hooks)
 {
     try {
         auto parsed_patches = this->parse_conditional_data(data, theme_name);
 
         for (auto& patch : parsed_patches) {
             if (patch.path.empty() || patch.match_pattern.empty()) continue;
-            std::string full_path = (std::filesystem::path(theme_name) / patch.path).generic_string();
+            std::string full_path = platform::path_to_utf8(platform::path_from_utf8(theme_name) / platform::path_from_utf8(patch.path));
             if (patch.fileType == "TargetCss") {
-                this->add_browser_hook(full_path, patch.match_pattern, network_hook_ctl::TagTypes::STYLESHEET);
+                hooks.push_back({ full_path, std::regex(patch.match_pattern), network_hook_ctl::TagTypes::STYLESHEET });
             } else if (patch.fileType == "TargetJs") {
-                this->add_browser_hook(full_path, patch.match_pattern, network_hook_ctl::TagTypes::JAVASCRIPT);
+                hooks.push_back({ full_path, std::regex(patch.match_pattern), network_hook_ctl::TagTypes::JAVASCRIPT });
             }
         }
     } catch (const std::exception& e) {

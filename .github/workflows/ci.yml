@@ -487,7 +487,7 @@ jobs:
         run: |
           TAG="v${{ needs.prepare.outputs.version }}"
           CLEAN_TAG="${{ needs.prepare.outputs.version }}"
-          CLEAN_TAG="${CLEAN_TAG//-/_}"
+          CLEAN_TAG="${CLEAN_TAG//-/}"
 
           COMMIT=$(gh api repos/${{ github.repository }}/git/refs/tags/$TAG --jq '.object.sha')
           echo "Using tag: $TAG, commit: $COMMIT"
