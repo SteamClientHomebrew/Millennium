@@ -27,6 +27,10 @@ impl PatchSet {
                     continue;
                 }
             };
+            if let Err(e) = Regex::new(&def.file) {
+                log::warn!("'{}': invalid file regex {:?}: {}", def.plugin, def.file, e);
+                continue;
+            }
             let mut transforms = Vec::new();
             for (m, r) in def.transforms {
                 match Regex::new(&m) {
@@ -136,6 +140,23 @@ mod tests {
 
         assert!(apply_patches(&set, b"red", "old.css").is_none());
         assert!(apply_patches(&set, b"red", "new.css").is_some());
+    }
+
+    #[test]
+    fn invalid_file_pattern_only_skips_its_own_patch() {
+        use super::{apply_patches, PatchDef, PatchSet};
+
+        let rule = |file: &str| PatchDef {
+            plugin: "theme".into(),
+            file: file.into(),
+            find: "red".into(),
+            transforms: vec![("red".into(), "blue".into())],
+        };
+        let set = PatchSet::build(vec![rule("("), rule("new.css")]).unwrap();
+
+        assert_eq!(set.patches.len(), 1);
+        let (patched, _) = apply_patches(&set, b"red", "new.css").unwrap();
+        assert_eq!(patched, b"blue");
     }
 }
 
