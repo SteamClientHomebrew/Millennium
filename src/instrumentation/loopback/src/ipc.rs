@@ -127,7 +127,9 @@ pub fn init<F: Fn(Vec<PatchDef>) + Send + 'static>(
         .expect("serialize patch_list_ready");
     std::thread::spawn(move || {
         while let Ok(frame) = read_frame(&mut read_file) {
+            // The host waits for a reply before it sends another list, even if this one is unreadable.
             let Ok(val) = rmp_serde::from_slice::<Value>(&frame) else {
+                send_frame(&ready);
                 continue;
             };
             match val.get("type").and_then(Value::as_str) {
