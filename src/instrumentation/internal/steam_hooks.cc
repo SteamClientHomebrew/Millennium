@@ -57,6 +57,10 @@ std::atomic<bool> g_cdp_pipes_ready{ false };
 int g_cdp_pipe_generation = 0;
 
 #ifdef _WIN32
+#include <cstring>
+#include <cwchar>
+#include <optional>
+#include <sstream>
 #include <thread>
 HANDLE g_cdp_pipe_read = INVALID_HANDLE_VALUE;
 HANDLE g_cdp_pipe_write = INVALID_HANDLE_VALUE;
@@ -500,6 +504,77 @@ static std::wstring utf8_to_wide(const std::string& utf8)
     return out;
 }
 
+/**
+ * "Disable fullscreen optimizations" on steam.exe is inherited by the web helper through __COMPAT_LAYER.
+ * Windows applies it with AcGenral.dll, which loads version.dll from System32 before the web helper's own
+ * imports are resolved, so our version.dll next to the web helper is never loaded.
+ *
+ * Returns a copy of the environment without that layer, or nothing if it isn't set. Other layers are kept.
+ */
+static std::optional<std::wstring> environment_without_fullscreen_layer(LPVOID lpEnvironment, DWORD dwCreationFlags)
+{
+    constexpr std::wstring_view variable = L"__COMPAT_LAYER=";
+    constexpr const wchar_t* fullscreen_layer = L"DisableDXMaximizedWindowedMode";
+
+    std::wstring block;
+    const auto copy_block = [&block](const wchar_t* env)
+    {
+        const wchar_t* end = env;
+        while (*end) end += std::wcslen(end) + 1;
+        block.assign(env, end);
+    };
+
+    if (!lpEnvironment) {
+        LPWCH inherited = GetEnvironmentStringsW();
+        if (!inherited) return std::nullopt;
+        copy_block(inherited);
+        FreeEnvironmentStringsW(inherited);
+    } else if (dwCreationFlags & CREATE_UNICODE_ENVIRONMENT) {
+        copy_block(static_cast<const wchar_t*>(lpEnvironment));
+    } else {
+        const char* env = static_cast<const char*>(lpEnvironment);
+        const char* end = env;
+        while (*end) end += std::strlen(end) + 1;
+
+        const int size = static_cast<int>(end - env);
+        block.resize(static_cast<size_t>(size));
+        block.resize(static_cast<size_t>(MultiByteToWideChar(CP_ACP, 0, env, size, block.data(), size)));
+    }
+
+    std::wstring result;
+    bool removed = false;
+
+    for (size_t pos = 0; pos < block.size();) {
+        const std::wstring entry = block.c_str() + pos;
+        pos += entry.size() + 1;
+
+        if (_wcsnicmp(entry.c_str(), variable.data(), variable.size()) != 0) {
+            result.append(entry).push_back(L'\0');
+            continue;
+        }
+
+        std::wistringstream layers(entry.substr(variable.size()));
+        std::wstring kept;
+        for (std::wstring layer; layers >> layer;) {
+            if (_wcsicmp(layer.c_str(), fullscreen_layer) == 0) {
+                removed = true;
+                continue;
+            }
+            if (!kept.empty()) kept += L' ';
+            kept += layer;
+        }
+
+        if (!kept.empty()) result.append(variable).append(kept).push_back(L'\0');
+    }
+
+    if (!removed) return std::nullopt;
+
+    /** an environment block ends with an empty string, and an empty block still needs two terminators */
+    if (result.empty()) result.push_back(L'\0');
+    result.push_back(L'\0');
+    return result;
+}
+
 BOOL WINAPI hooked_create_process_internal_w(HANDLE hUserToken, LPCWSTR lpApplicationName, LPWSTR lpCommandLine, LPSECURITY_ATTRIBUTES lpProcessAttributes,
                                              LPSECURITY_ATTRIBUTES lpThreadAttributes, BOOL bInheritHandles, DWORD dwCreationFlags, LPVOID lpEnvironment,
                                              LPCWSTR lpCurrentDirectory, LPSTARTUPINFOW lpStartupInfo, LPPROCESS_INFORMATION lpProcessInformation, PHANDLE hNewToken)
@@ -518,6 +593,13 @@ BOOL WINAPI hooked_create_process_internal_w(HANDLE hUserToken, LPCWSTR lpApplic
             LPWSTR effective_cmd_line = rewritten_cmd_line.data();
 
             logger.log("CreateProcessInternalW hook fired for steamwebhelper (bInheritHandles: {} -> TRUE, dwCreationFlags: 0x{:X})", bInheritHandles, dwCreationFlags);
+
+            auto environment = environment_without_fullscreen_layer(lpEnvironment, dwCreationFlags);
+            if (environment) {
+                logger.log("Starting steamwebhelper without the DisableDXMaximizedWindowedMode compatibility layer, it would keep the webhelper hook from loading");
+                lpEnvironment = environment->data();
+                dwCreationFlags |= CREATE_UNICODE_ENVIRONMENT;
+            }
 
             std::vector<HANDLE> inherit_handles;
             if (g_cdp_child_read != INVALID_HANDLE_VALUE) inherit_handles.push_back(g_cdp_child_read);
