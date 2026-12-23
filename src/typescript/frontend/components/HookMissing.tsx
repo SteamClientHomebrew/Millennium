@@ -28,7 +28,7 @@
  * SOFTWARE.
  */
 
-import { hasHookExports, pluginSelf } from '@steambrew/sdk';
+import { callOriginal, hasHookExports, Patch, pluginSelf, replacePatch } from '@steambrew/sdk';
 import { CSSProperties, FC, useEffect, useState } from 'react';
 import { configReady } from '../patcher';
 import { OSType } from '../types';
@@ -84,9 +84,51 @@ const HookMissingCard: FC<{ onDismiss?: () => void }> = ({ onDismiss }) => {
 	);
 };
 
+const BROWSER_POLL_INTERVAL_MS = 100;
+
+function hideMainBrowser(): () => void {
+	const getBrowser = () => (typeof MainWindowBrowserManager === 'undefined' ? undefined : MainWindowBrowserManager?.m_browser);
+	let patch: Patch | undefined;
+	let shouldBeVisible = false;
+	let isHiding = true;
+
+	const hide = () => {
+		const browser = getBrowser();
+		if (!browser?.SetVisible || browser.SetVisible === patch?.patchedFunction) return;
+
+		shouldBeVisible = MainWindowBrowserManager.m_lastLocation?.pathname?.startsWith('/browser/') ?? false;
+		patch = replacePatch(browser, 'SetVisible', (args) => {
+			if (isHiding) {
+				shouldBeVisible = args[0] as boolean;
+				args[0] = false;
+			}
+			return callOriginal;
+		});
+		patch.original.call(browser, false);
+	};
+
+	hide();
+	const interval = setInterval(hide, BROWSER_POLL_INTERVAL_MS);
+
+	return () => {
+		clearInterval(interval);
+		isHiding = false;
+
+		const browser = getBrowser();
+		if (patch && browser?.SetVisible === patch.patchedFunction) patch.unpatch();
+		if (shouldBeVisible) browser?.SetVisible?.(true);
+	};
+}
+
 /** Shown in the main window instead of the sidebar. */
 export const HookMissingNotice: FC = () => {
 	const [dismissed, setDismissed] = useState(false);
+
+	useEffect(() => {
+		if (dismissed) return undefined;
+		return hideMainBrowser();
+	}, [dismissed]);
+
 	if (dismissed) return null;
 
 	return (
