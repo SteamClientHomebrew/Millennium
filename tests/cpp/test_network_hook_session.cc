@@ -15,6 +15,7 @@
 #include <mutex>
 #include <regex>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace std::chrono_literals;
@@ -141,7 +142,22 @@ TEST_CASE("network_hook_ctl routes session-scoped Fetch commands and handles err
         return false;
     }));
 
-    // 3. Body-read failure, network error, redirect, and browser-level (root) events resume cleanly
+    // 3. A refused request is answered on the session it came from
+    env.client->handle_message(json{
+        { "method", "Fetch.requestPaused" }, { "sessionId", "sess-store" },
+        { "params", { { "requestId", "req-refused" }, { "request", { { "url", "https://millennium.ftp/test-token/millennium.js" }, { "headers", { { "Origin", "https://example.com" } } } } }, { "resourceType", "Script" } } }
+    }.dump());
+
+    REQUIRE(env.wait_until([](const std::vector<json>& msgs)
+    {
+        for (const auto& msg : msgs) {
+            if (msg.value("method", "") != "Fetch.fulfillRequest" || msg["params"].value("requestId", "") != "req-refused") continue;
+            return msg.value("sessionId", "") == "sess-store" && msg["params"].value("responseCode", 0) == 403;
+        }
+        return false;
+    }));
+
+    // 4. Body-read failure, network error, redirect, and browser-level (root) events resume cleanly
     fail_body_read.store(true);
     env.client->handle_message(json{
         { "method", "Fetch.requestPaused" }, { "sessionId", "sess-store" },
@@ -176,7 +192,7 @@ TEST_CASE("network_hook_ctl routes session-scoped Fetch commands and handles err
 }
 
 #ifdef __APPLE__
-TEST_CASE("webkit_world_mgr manages macOS session Fetch across attach, retry, third-party, and checkout navigation", "[cdp][fetch][webkit]")
+TEST_CASE("webkit_world_mgr manages macOS session Fetch across attach, retry, navigation, and external pages", "[cdp][fetch][webkit]")
 {
     std::atomic<int> attach_counter{ 0 };
     std::atomic<bool> fail_first_fetch_enable{ true };
@@ -195,6 +211,10 @@ TEST_CASE("webkit_world_mgr manages macOS session Fetch across attach, retry, th
             cdp.handle_message(json{ { "id", id }, { "result", { { "frameTree", { { "frame", frame } } } } } }.dump());
         } else if (method == "Fetch.enable" && msg.contains("sessionId") && fail_first_fetch_enable.exchange(false)) {
             cdp.handle_message(json{ { "id", id }, { "error", { { "code", -32000 }, { "message", "Fetch enable failed" } } } }.dump());
+        } else if (method == "Page.createIsolatedWorld") {
+            cdp.handle_message(json{ { "id", id }, { "result", { { "executionContextId", 1 } } } }.dump());
+        } else if (method == "Target.getTargetInfo") {
+            cdp.handle_message(json{ { "id", id }, { "result", { { "targetInfo", { { "targetId", msg["params"]["targetId"] } } } } } }.dump());
         } else if (method == "Page.addScriptToEvaluateOnNewDocument") {
             cdp.handle_message(json{ { "id", id }, { "result", { { "identifier", "script-" + sid } } } }.dump());
         } else if (id > 0) {
@@ -247,68 +267,39 @@ TEST_CASE("webkit_world_mgr manages macOS session Fetch across attach, retry, th
         return ft >= 0 && fe > ft && rl > fe;
     }));
 
-    // 2. Navigating Steam -> checkout detaches sess-2 (atomically tearing down Fetch + scripts); returning reattaches sess-3
-    emit_target("Target.targetInfoChanged", "target-store", "https://checkout.steampowered.com/cart/");
-    REQUIRE(env.wait_until([](const std::vector<json>& msgs)
-    {
-        for (const auto& msg : msgs) {
-            if (msg.value("method", "") == "Target.detachFromTarget" && msg["params"].value("sessionId", "") == "sess-2") return true;
-        }
-        return false;
-    }));
-
-    emit_target("Target.targetInfoChanged", "target-store", "https://store.steampowered.com/app/400");
-    REQUIRE(env.wait_until([](const std::vector<json>& msgs)
-    {
-        int fe = -1, rl = -1;
-        for (int i = 0; i < static_cast<int>(msgs.size()); ++i) {
-            if (msgs[i].value("sessionId", "") != "sess-3") continue;
-            if (msgs[i].value("method", "") == "Fetch.enable") fe = i;
-            if (msgs[i].value("method", "") == "Page.reload") rl = i;
-        }
-        return fe >= 0 && rl > fe;
-    }));
-
-    // 3. Navigating Steam -> steamloopback.host detaches sess-3
-    emit_target("Target.targetInfoChanged", "target-store", "https://steamloopback.host/index.html");
-    REQUIRE(env.wait_until([](const std::vector<json>& msgs)
-    {
-        for (const auto& msg : msgs) {
-            if (msg.value("method", "") == "Target.detachFromTarget" && msg["params"].value("sessionId", "") == "sess-3") return true;
-        }
-        return false;
-    }));
-
-    // 4. Third-party URL matched by '.*' must NOT receive Fetch.enable or Page.reload; navigating to Steam reattaches with Fetch.enable + reload
+    // 2. External pages get Fetch, but no reload
     emit_target("Target.targetCreated", "target-ext", "https://example.com/page");
     REQUIRE(env.wait_until([](const std::vector<json>& msgs)
     {
+        int fe = -1, ev = -1;
+        for (int i = 0; i < static_cast<int>(msgs.size()); ++i) {
+            if (msgs[i].value("sessionId", "") != "sess-3") continue;
+            if (msgs[i].value("method", "") == "Fetch.enable") fe = i;
+            if (msgs[i].value("method", "") == "Runtime.evaluate") ev = i;
+        }
+        return fe >= 0 && ev > fe;
+    }));
+
+    // 3. The session, and Fetch with it, survives navigating to checkout, loopback, an external page and back
+    for (const char* url : { "https://checkout.steampowered.com/cart/", "https://steamloopback.host/index.html", "https://example.com/page", "https://store.steampowered.com/app/400" }) {
+        emit_target("Target.targetInfoChanged", "target-store", url);
+    }
+    REQUIRE(env.wait_until([](const std::vector<json>& msgs)
+    {
         for (const auto& msg : msgs) {
-            if (msg.value("sessionId", "") == "sess-4" && msg.value("method", "") == "Runtime.evaluate") return true;
+            if (msg.value("sessionId", "") == "sess-2" && msg.value("method", "") == "Runtime.evaluate") return true;
         }
         return false;
     }));
-    {
-        std::lock_guard<std::mutex> lock(env.mtx);
-        for (const auto& msg : env.sent) {
-            if (msg.value("sessionId", "") != "sess-4") continue;
-            REQUIRE_FALSE(msg.value("method", "") == "Fetch.enable");
-            REQUIRE_FALSE(msg.value("method", "") == "Page.reload");
-        }
-    }
 
-    emit_target("Target.targetInfoChanged", "target-ext", "https://steamcommunity.com/");
-    REQUIRE(env.wait_until([](const std::vector<json>& msgs)
-    {
-        bool detached_old = false;
-        int fe = -1, rl = -1;
-        for (int i = 0; i < static_cast<int>(msgs.size()); ++i) {
-            if (msgs[i].value("method", "") == "Target.detachFromTarget" && msgs[i]["params"].value("sessionId", "") == "sess-4") detached_old = true;
-            if (msgs[i].value("sessionId", "") != "sess-5") continue;
-            if (msgs[i].value("method", "") == "Fetch.enable") fe = i;
-            if (msgs[i].value("method", "") == "Page.reload") rl = i;
-        }
-        return detached_old && fe >= 0 && rl > fe;
-    }));
+    // the client runs handlers on a pool, so give a wrong detach or reattach time to show up
+    std::this_thread::sleep_for(200ms);
+    std::lock_guard<std::mutex> lock(env.mtx);
+    for (const auto& msg : env.sent) {
+        const std::string method = msg.value("method", "");
+        if (method == "Target.detachFromTarget") REQUIRE(msg["params"].value("sessionId", "") == "sess-1");
+        if (method == "Page.reload") REQUIRE(msg.value("sessionId", "") == "sess-2");
+    }
+    REQUIRE(attach_counter.load() == 3);
 }
 #endif

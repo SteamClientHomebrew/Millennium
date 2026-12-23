@@ -196,7 +196,7 @@ void network_hook_ctl::refuse_vfs_request(const nlohmann::basic_json<>& message,
         { "requestId",      message["requestId"] },
         { "responsePhrase", reason               }
     };
-    m_cdp->send_host("Fetch.fulfillRequest", params);
+    m_cdp->send_host("Fetch.fulfillRequest", params, session_id_from(message));
 }
 
 void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message)

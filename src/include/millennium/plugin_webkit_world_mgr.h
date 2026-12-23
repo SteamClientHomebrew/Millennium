@@ -63,7 +63,6 @@ class webkit_world_mgr
         std::string session_id;
         std::unordered_set<std::string> website_origins;
         bool attaching{ false };
-        bool fetch_enabled{ false };
     };
 
     std::shared_ptr<cdp_client> m_client;
@@ -93,7 +92,6 @@ class webkit_world_mgr
     void run_in_isolated_world(const std::string& session_id, const std::string& name, const std::string& script, bool run_now);
     void setup_event_listeners();
     bool is_valid_target_url(const std::string& url) const;
-    bool is_steam_webkit_fetch_url(const std::string& url) const;
     enum class shim_scope
     {
         page,

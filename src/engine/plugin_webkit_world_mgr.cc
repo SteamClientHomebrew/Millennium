@@ -82,12 +82,6 @@ bool webkit_world_mgr::is_valid_target_url(const std::string& url) const
     return target_url(url).allows_webkit_injection(m_network_hook_ctl->get_hook_list());
 }
 
-bool webkit_world_mgr::is_steam_webkit_fetch_url(const std::string& url) const
-{
-    const target_url parsed(url);
-    return parsed.is_steam_owned() && parsed.allows_webkit_injection(m_network_hook_ctl->get_hook_list());
-}
-
 void webkit_world_mgr::detach_session(const std::string& session_id)
 {
     if (session_id.empty() || m_shutdown.load(std::memory_order_acquire) || !m_client->is_session_active(session_id)) {
@@ -184,21 +178,16 @@ std::string webkit_world_mgr::attach_to_target(const std::string& target_id, con
          * it seems this reload interferes with some versions of CF turnstile.
          */
         const bool is_top_level = !frame.contains("parentId");
-        const bool steam_fetch_eligible = is_steam_webkit_fetch_url(live_url);
         const bool is_steam_page = target_url(live_url).is_steam_owned();
-        const bool can_reload = is_top_level && steam_fetch_eligible;
-        bool fetch_enabled = false;
+        const bool can_reload = is_top_level && is_steam_page;
 
 #ifdef __APPLE__
         /**
-         * macOS CEF CDP bridge is bound to a single browser host, so root Fetch.enable does not
-         * intercept independent WebKit targets (Store, Community, etc.). Enable Fetch per-session
-         * only on Steam-owned targets that permit WebKit injection.
+         * the macOS CDP bridge is bound to a single browser host, so the root Fetch.enable never sees
+         * requests from other targets. it stays on for the whole session, the patterns only match
+         * Steam documents and Millennium's own hosts.
          */
-        if (steam_fetch_eligible) {
-            m_network_hook_ctl->enable_for_session(session_id);
-            fetch_enabled = true;
-        }
+        m_network_hook_ctl->enable_for_session(session_id);
 #endif
 
         {
@@ -209,7 +198,7 @@ std::string webkit_world_mgr::attach_to_target(const std::string& target_id, con
                 m_attached_targets.erase(it);
                 return {};
             }
-            it->second = target_context{ session_id, {}, false, fetch_enabled };
+            it->second = target_context{ session_id, {}, false };
             uncommitted.clear();
         }
         expose_millennium_to_ctx(session_id, can_reload, is_steam_page);
@@ -506,24 +495,7 @@ void webkit_world_mgr::target_change_hdlr(const json& params)
         url = target_info["url"].get<std::string>();
     }
 
-    const bool valid_target = is_valid_target_url(url);
-#ifdef __APPLE__
-    const bool want_fetch = is_steam_webkit_fetch_url(url);
-    std::string stale_session;
-    {
-        std::lock_guard<std::mutex> lock(m_targets_mutex);
-        auto it = m_attached_targets.find(target_id);
-        if (it != m_attached_targets.end() && !it->second.session_id.empty()) {
-            if (!target_url(url).is_valid() || (valid_target && it->second.fetch_enabled == want_fetch)) {
-                return;
-            }
-            stale_session = std::move(it->second.session_id);
-            m_attached_targets.erase(it);
-        }
-    }
-    detach_session(stale_session);
-#endif
-    if (!valid_target) return;
+    if (!is_valid_target_url(url)) return;
     m_network_hook_ctl->permit_page(url);
     bool is_attached = false;
     {
