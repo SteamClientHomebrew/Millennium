@@ -706,7 +706,13 @@ builtin_payload head::millennium_backend::Core_GetPluginBackendLogs(const builti
 /** Update Millennium API */
 builtin_payload head::millennium_backend::Core_UpdateMillennium(const builtin_payload& args)
 {
-    m_millennium_updater->update(args["downloadUrl"], args["downloadSize"], args["background"]);
+    const auto release = m_millennium_updater->has_any_updates()["platformRelease"];
+    if (!release.is_object() || !release.contains("browser_download_url")) {
+        LOG_ERROR("Core_UpdateMillennium called, but there is no release to install.");
+        return {};
+    }
+
+    m_millennium_updater->update(release["browser_download_url"].get<std::string>(), release.value("size", size_t{ 0 }), args["background"]);
     return {};
 }
 
