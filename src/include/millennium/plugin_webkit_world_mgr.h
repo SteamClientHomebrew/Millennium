@@ -61,8 +61,7 @@ class webkit_world_mgr
     struct target_context
     {
         std::string session_id;
-        std::string script_id;
-        std::vector<std::string> star_script_ids;
+        std::unordered_set<std::string> website_origins;
         bool attaching{ false };
         bool fetch_enabled{ false };
     };
@@ -89,12 +88,24 @@ class webkit_world_mgr
     void initialize();
     std::string attach_to_target(const std::string& target_id, const std::string& url);
     void detach_session(const std::string& session_id);
-    void expose_millennium_to_ctx(const std::string& session_id, bool can_reload);
-    void expose_star_webkit_to_ctx(const std::string& session_id, bool can_reload);
+    void expose_millennium_to_ctx(const std::string& session_id, bool can_reload, bool is_steam_page);
+    void expose_plugins_to_website(const std::string& target_id, const std::string& url);
+    void run_in_isolated_world(const std::string& session_id, const std::string& name, const std::string& script, bool run_now);
     void setup_event_listeners();
     bool is_valid_target_url(const std::string& url) const;
     bool is_steam_webkit_fetch_url(const std::string& url) const;
-    std::string compile_api_shim();
+    enum class shim_scope
+    {
+        page,
+        isolated,
+        styles_only
+    };
+
+    static std::string compile_domain_guard(const json& domains);
+    static std::string compile_steam_guard();
+    static std::string compile_origin_guard(const std::string& origin);
+    std::string compile_api_shim(const std::string& guard, shim_scope scope);
+    std::string compile_star_shim(const std::string& guard, const std::string& plugin_name);
 
     void target_create_hdlr(const json& params);
     void target_destroy_hdlr(const json& params);

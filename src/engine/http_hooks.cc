@@ -39,6 +39,7 @@
 #include "millennium/virtfs.h"
 #include "millennium/types.h"
 #include "millennium/target_url.h"
+#include "millennium/vfs_access.h"
 
 #include <nlohmann/json_fwd.hpp>
 #include <thread>
@@ -119,7 +120,7 @@ bool network_hook_ctl::is_vfs_request(const nlohmann::basic_json<>& message)
     return std::any_of(std::begin(m_ftpUrls), std::end(m_ftpUrls), [&](const auto& url)
     {
         /** check if requested url is a virtual fetch */
-        return message["request"]["url"].get<std::string>().find(url) != std::string::npos;
+        return message["request"]["url"].get_ref<const std::string&>().starts_with(url);
     });
 }
 
@@ -128,25 +129,84 @@ std::filesystem::path network_hook_ctl::path_from_url(const std::string& request
     std::string_view url(requestUrl);
 
     std::string_view themes_prefix(m_themes_url);
-    if (auto pos = url.find(themes_prefix); pos != std::string_view::npos) {
-        std::string relativePath = std::string(url.substr(pos + themes_prefix.size()));
+    if (url.starts_with(themes_prefix)) {
+        std::string relativePath = std::string(url.substr(themes_prefix.size()));
         if (auto q = relativePath.find('?'); q != std::string::npos) {
             relativePath = relativePath.substr(0, q);
         }
-        return platform::get_millennium_path() / "themes" / utils::url::decode_url(relativePath);
+        return platform::get_millennium_path() / "themes" / platform::path_from_utf8(utils::url::decode_url(relativePath));
     }
 
     for (std::string_view addr : m_ftpUrls) {
-        if (auto pos = url.find(addr); pos != std::string_view::npos) {
-            std::string cleaned = std::string(url.substr(0, pos)) + std::string(url.substr(pos + addr.size()));
-            return utils::url::get_path_from_url(cleaned);
+        if (url.starts_with(addr)) {
+            return utils::url::get_path_from_url(std::string(url.substr(addr.size())));
         }
     }
     return utils::url::get_path_from_url(requestUrl);
 }
 
+static std::string get_request_origin(const nlohmann::basic_json<>& message)
+{
+    const auto& request = message["request"];
+    if (!request.contains("headers") || !request["headers"].is_object()) return {};
+
+    for (const auto& [name, value] : request["headers"].items()) {
+        std::string lowered = name;
+        std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (lowered == "origin" && value.is_string()) return value.get<std::string>();
+    }
+    return {};
+}
+
+void network_hook_ctl::permit_page(const std::string& url)
+{
+    const std::string origin = vfs_access::origin_of(url);
+    if (origin.empty() || is_origin_permitted(origin)) return;
+
+    std::unique_lock lock(m_permitted_pages_mtx);
+    m_permitted_pages[origin] = url;
+}
+
+bool network_hook_ctl::is_origin_permitted(const std::string& origin) const
+{
+    if (target_url(origin).is_steam_owned()) return true;
+
+    const auto hooks = get_hook_list();
+    if (target_url(origin + "/").allows_webkit_injection(hooks)) return true;
+
+    std::shared_lock lock(m_permitted_pages_mtx);
+    const auto it = m_permitted_pages.find(origin);
+    return it != m_permitted_pages.end() && target_url(it->second).allows_webkit_injection(hooks);
+}
+
+std::vector<std::filesystem::path> network_hook_ctl::readable_roots(bool external) const
+{
+    std::vector<std::filesystem::path> roots;
+    for (const auto& plugin : m_plugin_manager->get_enabled_plugins()) {
+        if (plugin.format == plugin_manager::plugin_format::star) continue;
+        roots.push_back(external ? plugin.plugin_frontend_dir.parent_path() : plugin.plugin_base_dir);
+    }
+    return roots;
+}
+
+void network_hook_ctl::refuse_vfs_request(const nlohmann::basic_json<>& message, const std::string& reason)
+{
+    const json params = {
+        { "responseCode",   http_code::FORBIDDEN },
+        { "requestId",      message["requestId"] },
+        { "responsePhrase", reason               }
+    };
+    m_cdp->send_host("Fetch.fulfillRequest", params);
+}
+
 void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message)
 {
+    const std::string origin = get_request_origin(message);
+    if (!origin.empty() && !is_origin_permitted(origin)) {
+        refuse_vfs_request(message, "millennium doesn't serve this page");
+        return;
+    }
+
     std::string fileContent;
     mime::file_type fileType = mime::file_type::UNKNOWN;
 
@@ -182,24 +242,35 @@ void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message
 
     /** Handle normal disk request */
     if (fileContent.empty()) {
-        std::filesystem::path localFilePath = this->path_from_url(strRequestFile);
+        const std::filesystem::path requestedPath = this->path_from_url(strRequestFile);
+
+        const bool external = !origin.empty() && !target_url(origin).is_steam_owned();
+        std::optional<std::filesystem::path> allowedPath;
+
+        if (!external) allowedPath = vfs_access::confine(requestedPath, { platform::get_millennium_path() / "themes" });
+        if (!allowedPath) {
+            allowedPath = vfs_access::confine(requestedPath, this->readable_roots(external));
+        }
+        if (!allowedPath) {
+            logger.warn("refused to serve '{}': not in the themes folder or an enabled plugin", strRequestFile);
+            refuse_vfs_request(message, "millennium doesn't serve this path");
+            return;
+        }
+
+        const std::filesystem::path& localFilePath = *allowedPath;
         std::ifstream localFileStream(localFilePath);
 
         bool bFailedRead = !localFileStream.is_open();
         if (bFailedRead) {
             responseCode = http_code::NOT_FOUND;
-            responseMessage = "millennium couldn't read " + localFilePath.string();
+            responseMessage = "millennium couldn't read the file";
         }
 
-        fileType = mime::get_file_type(localFilePath.string());
-        if (fileType == mime::file_type::UNKNOWN) {
-            const std::filesystem::path requestPath = this->path_from_url(strRequestFile);
-            fileType = mime::get_file_type(requestPath);
-        }
+        fileType = mime::get_file_type(localFilePath);
 
         if (is_bin_file(fileType)) {
             try {
-                fileContent = Base64Encode(platform::read_file_bytes(localFilePath.string()));
+                fileContent = Base64Encode(platform::read_file_bytes(localFilePath));
             } catch (const std::exception& error) {
                 LOG_ERROR("Failed to read file bytes from disk: {}", error.what());
                 bFailedRead = true; /** force fail even if the file exists. */
@@ -210,15 +281,15 @@ void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message
                 theme_class_remapper::stats counters;
                 text = m_class_remapper->rewrite(text, &counters);
                 if (counters.remapped || counters.expanded) {
-                    logger.log("theme class remapper: {} remapped, {} expanded, {} unmapped in {}", counters.remapped, counters.expanded, counters.unmapped, localFilePath.filename().string());
+                    logger.log("theme class remapper: {} remapped, {} expanded, {} unmapped in {}", counters.remapped, counters.expanded, counters.unmapped, platform::path_to_utf8(localFilePath.filename()));
                 }
             }
             if (fileType == mime::file_type::JS && !text.empty() && this->should_remap_theme_classes(message, localFilePath)) {
                 theme_class_remapper::stats counters;
-                const bool is_plugin_frontend = localFilePath.generic_string().ends_with("/.millennium/Dist/index.js");
+                const bool is_plugin_frontend = platform::path_to_utf8(localFilePath).ends_with("/.millennium/Dist/index.js");
                 text = m_class_remapper->rewrite_script(text, &counters, !is_plugin_frontend);
                 if (counters.remapped || counters.unmapped) {
-                    logger.log("theme class remapper: {} remapped, {} unmapped in {}", counters.remapped, counters.unmapped, localFilePath.filename().string());
+                    logger.log("theme class remapper: {} remapped, {} unmapped in {}", counters.remapped, counters.unmapped, platform::path_to_utf8(localFilePath.filename()));
                 }
             }
             fileContent = Base64Encode(text);
@@ -226,9 +297,13 @@ void network_hook_ctl::vfs_request_handler(const nlohmann::basic_json<>& message
     }
 
     std::vector<std::pair<std::string, std::string>> defaultHeaders = {
-        { "Access-Control-Allow-Origin", "*"                                 },
-        { "Content-Type",                mime::get_mime_str(fileType).data() }
+        { "Content-Type", mime::get_mime_str(fileType).data() }
     };
+
+    if (!origin.empty()) {
+        defaultHeaders.push_back({ "Access-Control-Allow-Origin", origin });
+        defaultHeaders.push_back({ "Vary", "Origin" });
+    }
 
     json headers = make_headers(defaultHeaders);
 
@@ -502,9 +577,9 @@ bool network_hook_ctl::should_remap_theme_classes(const nlohmann::basic_json<>& 
     std::call_once(status_logged, [this]() { logger.log("theme class remapper: {}", m_class_remapper->status()); });
     if (!m_class_remapper->active()) return false;
 
-    const std::string relative = local_file_path.lexically_relative(platform::get_millennium_path() / "themes").generic_string();
+    const std::string relative = platform::path_to_utf8(local_file_path.lexically_relative(platform::get_millennium_path() / "themes"));
     const bool in_themes = !relative.empty() && !relative.starts_with("..");
-    const bool is_plugin_frontend = local_file_path.generic_string().ends_with("/.millennium/Dist/index.js");
+    const bool is_plugin_frontend = platform::path_to_utf8(local_file_path).ends_with("/.millennium/Dist/index.js");
     if (!in_themes && !is_plugin_frontend) return false;
 
     const auto& request = message["request"];
