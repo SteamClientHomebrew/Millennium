@@ -488,8 +488,13 @@ static int start_agent(const char* runtime, int install)
     char domain[16], service[64];
     snprintf(domain, sizeof(domain), "gui/%u", (unsigned)getuid());
     snprintf(service, sizeof(service), "%s/%s", domain, AGENT_LABEL);
-    // macOS denies task_for_pid to a watcher whose binary has been pruned from disk.
-    if (spawn((char*[]){ "launchctl", "kickstart", "-k", service, NULL }, 1) == 0 || !install) return 0;
+    if (spawn((char*[]){ "launchctl", "print", service, NULL }, 1) == 0) {
+        // macOS denies task_for_pid to a watcher whose binary has been pruned from disk.
+        if (spawn((char*[]){ "launchctl", "kickstart", "-k", service, NULL }, 0) == 0) return 0;
+        fprintf(stderr, "millennium: could not restart the watcher\n");
+        return 1;
+    }
+    if (!install) return 0;
 
     char agents[PATH_MAX], plist[PATH_MAX], cli[PATH_MAX];
     snprintf(agents, sizeof(agents), "%s/Library/LaunchAgents", getenv("HOME"));

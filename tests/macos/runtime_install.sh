@@ -13,7 +13,8 @@ mkdir "$work/bin"
 cat > "$work/bin/launchctl" <<'EOF'
 #!/bin/sh
 case "$1" in
-    kickstart) test -f "$agent_state" && readlink "$runtime/current" > "$agent_state" ;;
+    print) test -f "$agent_state" ;;
+    kickstart) [ "${fail_kickstart:-0}" = 0 ] && readlink "$runtime/current" > "$agent_state" ;;
     bootstrap) [ "${fail_bootstrap:-0}" = 0 ] && touch "$agent_state" ;;
     bootout) rm -f "$agent_state" ;;
 esac
@@ -59,6 +60,14 @@ test "$(readlink "$runtime/current")" != "$before"
 test "$(cat "$agent_state")" = "$(readlink "$runtime/current")"
 run_cli setup --from "$build"
 test "$(cat "$agent_state")" = "$before"
+for command in setup install; do
+    if fail_kickstart=1 run_cli "$command" --from "$build" >"$work/output" 2>&1; then
+        cat "$work/output" >&2
+        exit 1
+    fi
+    grep -F 'could not restart the watcher' "$work/output"
+    test -e "$plist"
+done
 cmp "$build/millennium" "$runtime/current/millennium"
 mkdir "$runtime/v3.5.0"
 run_cli uninstall

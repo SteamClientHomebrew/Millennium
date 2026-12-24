@@ -21,9 +21,9 @@ and switches `current`. Steam and its replacement Helpers keep using the
 loaded release. The watcher prunes old releases on Steam exit. `setup`
 also prunes them when Steam is closed.
 
-`install` registers the LaunchAgent if needed. A registration failure
-leaves the release staged. `setup` and `install` restart an existing watcher,
-which cannot load into Steam once its release is pruned.
+`install` registers the LaunchAgent if needed. A registration or restart
+failure leaves the release staged. `setup` and `install` restart an
+existing watcher, which cannot load into Steam once its release is pruned.
 `scripts/install.sh` links the command after a successful install.
 
 ## Loading
