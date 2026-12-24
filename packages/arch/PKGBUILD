@@ -4,7 +4,7 @@ _pkgname='millennium'
 _Pkgname='Millennium'
 pkgbase="${_pkgname}"
 pkgname=("${_pkgname}" "${_pkgname}-x86")
-pkgver=3.9.0beta.1
+pkgver=3.9.0
 pkgrel=1
 pkgdesc="${_Pkgname} is an open-source low-code modding framework to create, manage and use themes/plugins for the desktop Steam Client without any low-level internal interaction or overhead."
 arch=('x86_64')
@@ -36,7 +36,7 @@ makedepends=(
 )
 provides=("${_pkgname}=${pkgver}")
 install=millennium.install
-source=("git+$url.git#commit=105b367bd5d1402548a420200b51757e06f763e6")
+source=("git+$url.git#commit=c93e52a3b1ded231c7ba41c631d4bbebeb70e222")
 sha256sums=('SKIP')
 
 build() {
