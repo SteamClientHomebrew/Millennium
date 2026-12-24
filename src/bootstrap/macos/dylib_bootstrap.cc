@@ -46,6 +46,8 @@ static void relaunch_cef_browser()
 __attribute__((constructor)) static void bootstrap_init()
 {
     if (!is_steam_main_process()) return;
+    // A restarted watcher also loads into a Steam that already runs Millennium.
+    if (dlsym(RTLD_DEFAULT, "StartMillennium")) return;
     g_log = os_log_create("app.steambrew.millennium", "bootstrap");
 
     // Resolve "current" once. An update can switch it while Steam starts.

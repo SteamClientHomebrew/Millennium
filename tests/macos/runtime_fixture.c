@@ -9,6 +9,7 @@ extern char** environ;
 int main(int argc, char* argv[])
 {
     if (argc > 1 && !dlopen(argv[1], RTLD_NOW)) return 1;
+    if (argc > 3 && !dlopen(argv[3], RTLD_NOW)) return 1;
     const char* inserts = getenv("DYLD_INSERT_LIBRARIES");
     puts(inserts ? inserts : "<unset>");
 

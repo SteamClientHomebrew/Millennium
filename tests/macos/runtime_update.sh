@@ -11,14 +11,15 @@ work=$(mktemp -d)
 work=$(cd "$work" && pwd -P)
 steam_pid=
 trap 'if [ -n "$steam_pid" ]; then kill "$steam_pid" 2>/dev/null || true; wait "$steam_pid" || true; fi; rm -rf "$work"' EXIT
-export HOME="$work"
+export HOME="$work" PATH="$work/bin:$PATH"
 runtime="$work/Library/Application Support/Millennium/runtime"
 cur="$runtime/current"
 
 payload="$work/payload"
 steam="$work/Steam.AppBundle/Steam/Contents/MacOS/steam_osx"
 helper="$work/Helper"
-mkdir -p "$payload" "${steam%/*}"
+mkdir -p "$payload" "${steam%/*}" "$work/bin"
+ln -s /usr/bin/false "$work/bin/launchctl"  # leave the user's own watcher alone
 cp "$build"/millennium "$build"/libmillennium_bootstrap.dylib "$build"/libmillennium_child_hook.dylib "$build"/libmillennium_luavm_* "$payload/"
 "${cc[@]}" -o "$steam" "$(dirname "$0")/runtime_fixture.c"
 cp "$steam" "$helper"
@@ -47,11 +48,11 @@ hook="$runtime/$before/libmillennium_child_hook.dylib"
 hhx64="$runtime/$before/libmillennium_hhx64.dylib"
 
 # Put a distinct library past the old 4 KiB cutoff so truncation is visible.
-inserts="$payload/libmillennium.dylib"
+inserts=/usr/lib/libz.1.dylib
 while [ "${#inserts}" -lt 4096 ]; do
     inserts="$inserts:$inserts"
 done
-inserts="$inserts:$payload/libmillennium_hhx64.dylib"
+inserts="$inserts:/usr/lib/libbz2.1.0.dylib"
 reply=$(DYLD_INSERT_LIBRARIES="$inserts" "$steam" "$cur/libmillennium_bootstrap.dylib" "$helper" <<< "")
 test "$reply" = "$(printf '%s\n' "$hook:$inserts" "$inserts" "$hhx64")"
 
@@ -76,6 +77,10 @@ build_payload 2
 after=$(readlink "$cur")
 test "$after" != "$before"
 helper_release
+
+# Steam keeps the release it already runs.
+reply=$("$steam" "$runtime/$before/libmillennium_bootstrap.dylib" "$helper" "$cur/libmillennium_bootstrap.dylib" <<< "q")
+test "$reply" = "$hook"
 
 cli_src="$(dirname "$0")/../../src/bootstrap/macos/cli"
 "${cc[@]}" "$cli_src/millennium.c" -x c - -o "$work/watcher" <<'EOF'

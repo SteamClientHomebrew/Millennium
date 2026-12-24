@@ -22,7 +22,8 @@ loaded release. The watcher prunes old releases on Steam exit. `setup`
 also prunes them when Steam is closed.
 
 `install` registers the LaunchAgent if needed. A registration failure
-leaves the release staged. An existing watcher updates on its next start.
+leaves the release staged. `setup` and `install` restart an existing watcher,
+which cannot load into Steam once its release is pruned.
 `scripts/install.sh` links the command after a successful install.
 
 ## Loading
