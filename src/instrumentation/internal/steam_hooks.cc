@@ -57,8 +57,11 @@ std::atomic<bool> g_cdp_pipes_ready{ false };
 int g_cdp_pipe_generation = 0;
 
 #ifdef _WIN32
+#include <algorithm>
 #include <cstring>
 #include <cwchar>
+#include <cwctype>
+#include <iterator>
 #include <optional>
 #include <sstream>
 #include <thread>
@@ -505,16 +508,60 @@ static std::wstring utf8_to_wide(const std::string& utf8)
 }
 
 /**
- * "Disable fullscreen optimizations" on steam.exe is inherited by the web helper through __COMPAT_LAYER.
- * Windows applies it with AcGenral.dll, which loads version.dll from System32 before the web helper's own
- * imports are resolved, so our version.dll next to the web helper is never loaded.
- *
- * Returns a copy of the environment without that layer, or nothing if it isn't set. Other layers are kept.
+ * Windows applies these compatibility layers with AcGenral.dll, which loads version.dll from System32 before
+ * the web helper's own imports are resolved, so our version.dll next to the web helper is never loaded.
  */
-static std::optional<std::wstring> environment_without_fullscreen_layer(LPVOID lpEnvironment, DWORD dwCreationFlags)
+static bool is_hook_blocking_layer(const std::wstring& layer)
+{
+    /** the first one is "Disable fullscreen optimizations" */
+    constexpr const wchar_t* blocking_layers[] = { L"DisableDXMaximizedWindowedMode", L"DXAllowModeChangeOnLaunchL", L"DXAllowModeChangeOnLaunchM",
+                                                   L"DXAllowModeChangeOnLaunchH" };
+
+    return std::any_of(std::begin(blocking_layers), std::end(blocking_layers), [&](const wchar_t* name) { return _wcsicmp(layer.c_str(), name) == 0; });
+}
+
+/**
+ * Layers can also be stored in the registry for the web helper itself. Windows adds those when the process
+ * starts, unless __COMPAT_LAYER begins with "!".
+ *
+ * Returns the stored layers that can be kept, or nothing if none of the stored ones block the hook.
+ */
+static std::optional<std::wstring> stored_layers_to_keep(const std::wstring& executable)
+{
+    bool blocked = false;
+    std::wstring kept;
+
+    for (HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
+        wchar_t value[1024];
+        DWORD size = sizeof(value);
+        if (RegGetValueW(root, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", executable.c_str(), RRF_RT_REG_SZ, nullptr, value, &size) !=
+            ERROR_SUCCESS)
+            continue;
+
+        std::wistringstream layers(value);
+        for (std::wstring layer; layers >> layer;) {
+            if (is_hook_blocking_layer(layer)) {
+                blocked = true;
+            } else if (std::iswalpha(layer.front())) { /** skips flags like "~", they aren't layers */
+                kept.append(L" ").append(layer);
+            }
+        }
+    }
+
+    if (!blocked) return std::nullopt;
+    return kept;
+}
+
+/**
+ * The web helper gets layers from two places: it inherits the ones set on steam.exe through __COMPAT_LAYER,
+ * and it can have its own in the registry.
+ *
+ * Returns a copy of the environment that starts it without the layers that block our hook, or nothing if
+ * there are none. Other layers are kept.
+ */
+static std::optional<std::wstring> environment_without_blocking_layers(const std::wstring& executable, LPVOID lpEnvironment, DWORD dwCreationFlags)
 {
     constexpr std::wstring_view variable = L"__COMPAT_LAYER=";
-    constexpr const wchar_t* fullscreen_layer = L"DisableDXMaximizedWindowedMode";
 
     std::wstring block;
     const auto copy_block = [&block](const wchar_t* env)
@@ -542,6 +589,7 @@ static std::optional<std::wstring> environment_without_fullscreen_layer(LPVOID l
     }
 
     std::wstring result;
+    std::wstring kept;
     bool removed = false;
 
     for (size_t pos = 0; pos < block.size();) {
@@ -554,20 +602,24 @@ static std::optional<std::wstring> environment_without_fullscreen_layer(LPVOID l
         }
 
         std::wistringstream layers(entry.substr(variable.size()));
-        std::wstring kept;
         for (std::wstring layer; layers >> layer;) {
-            if (_wcsicmp(layer.c_str(), fullscreen_layer) == 0) {
+            if (is_hook_blocking_layer(layer)) {
                 removed = true;
                 continue;
             }
             if (!kept.empty()) kept += L' ';
             kept += layer;
         }
+    }
 
-        if (!kept.empty()) result.append(variable).append(kept).push_back(L'\0');
+    if (const auto stored = stored_layers_to_keep(executable); stored && !kept.starts_with(L'!')) {
+        if (!kept.empty()) kept.insert(0, L" ");
+        kept = L"!" + kept + *stored;
+        removed = true;
     }
 
     if (!removed) return std::nullopt;
+    if (!kept.empty()) result.append(variable).append(kept).push_back(L'\0');
 
     /** an environment block ends with an empty string, and an empty block still needs two terminators */
     if (result.empty()) result.push_back(L'\0');
@@ -594,9 +646,9 @@ BOOL WINAPI hooked_create_process_internal_w(HANDLE hUserToken, LPCWSTR lpApplic
 
             logger.log("CreateProcessInternalW hook fired for steamwebhelper (bInheritHandles: {} -> TRUE, dwCreationFlags: 0x{:X})", bInheritHandles, dwCreationFlags);
 
-            auto environment = environment_without_fullscreen_layer(lpEnvironment, dwCreationFlags);
+            auto environment = environment_without_blocking_layers(utf8_to_wide(command(narrow_cmd.c_str()).exec), lpEnvironment, dwCreationFlags);
             if (environment) {
-                logger.log("Starting steamwebhelper without the DisableDXMaximizedWindowedMode compatibility layer, it would keep the webhelper hook from loading");
+                logger.log("Starting steamwebhelper without the fullscreen compatibility layers, they would keep the webhelper hook from loading");
                 lpEnvironment = environment->data();
                 dwCreationFlags |= CREATE_UNICODE_ENVIRONMENT;
             }
