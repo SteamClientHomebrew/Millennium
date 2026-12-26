@@ -43,6 +43,7 @@ import { LogData, LogLevel } from '../logs';
 import { RenderPluginComponent } from './PluginComponent';
 import { Placeholder } from '../../components/Placeholder';
 import { getPluginConfigurableStatus } from '../../utils/globals';
+import { ListSortOrder, loadSortOrder, saveSortOrder, SortOrderField, sortListItems } from '../../components/SortOrder';
 
 declare global {
 	interface Window {
@@ -72,6 +73,7 @@ interface PluginViewModalState {
 	configurablePluginStore: Array<{ name: string; isEditable: boolean }>;
 	metrics: Map<string, PluginMetrics>;
 	activeTheme?: ThemeItem;
+	sortOrder: ListSortOrder;
 }
 
 class PluginViewModal extends Component<{}, PluginViewModalState> {
@@ -82,6 +84,7 @@ class PluginViewModal extends Component<{}, PluginViewModalState> {
 		updatedPlugins: [],
 		configurablePluginStore: [],
 		metrics: new Map(),
+		sortOrder: loadSortOrder('plugins'),
 	};
 
 	private crashEventHandler = () => this.FetchAllPlugins();
@@ -259,11 +262,24 @@ class PluginViewModal extends Component<{}, PluginViewModalState> {
 		await showInstallPluginModal(this.FetchAllPlugins.bind(this));
 	}
 
+	setSortOrder = (sortOrder: ListSortOrder) => {
+		saveSortOrder('plugins', sortOrder);
+		this.setState({ sortOrder });
+	};
+
+	/** Sorting only changes the order on screen: every row keeps its index into state.plugins, which checkedItems is keyed by. */
+	getSortedPlugins() {
+		const entries = (this.state.plugins ?? []).map((plugin, index) => ({ plugin, index }));
+
+		return sortListItems(entries, this.state.sortOrder, ({ plugin }) => plugin.data.common_name ?? plugin.data.name, ({ plugin }) => plugin.enabled);
+	}
+
 	renderPluginComponent({ plugin, index }: { plugin: PluginComponent; index: number }) {
 		const logState = this.state.pluginsWithLogs?.get(plugin.data.common_name ?? '');
 
 		return (
 			<RenderPluginComponent
+				key={plugin.data.name}
 				plugin={plugin}
 				index={index}
 				isEnabled={this.state.checkedItems[index]}
@@ -329,7 +345,8 @@ class PluginViewModal extends Component<{}, PluginViewModalState> {
 						{locale.optionBrowseLocalFiles}
 					</DialogButton>
 				</DialogControlsSection>
-				{this.state.plugins.map((plugin, index) => this.renderPluginComponent({ plugin, index }))}
+				<SortOrderField order={this.state.sortOrder} onChange={this.setSortOrder} />
+				{this.getSortedPlugins().map((entry) => this.renderPluginComponent(entry))}
 			</>
 		);
 	}
