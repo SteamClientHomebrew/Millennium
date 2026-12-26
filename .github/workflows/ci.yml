@@ -78,6 +78,17 @@ jobs:
         with:
           bun-version: latest
 
+      - name: Get Rust Version
+        id: rust
+        shell: bash
+        run: echo "version=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Rust Build
+        uses: actions/cache@v6
+        with:
+          path: build/cargo
+          key: cargo-windows-${{ steps.rust.outputs.version }}-${{ hashFiles('src/instrumentation/loopback/Cargo.lock') }}
+
       - name: Build Millennium Backend
         shell: pwsh
         run: |
@@ -154,6 +165,11 @@ jobs:
       pull-requests: write
 
     runs-on: ubuntu-22.04
+    env:
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 500M
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
 
     steps:
       - name: Checkout repository
@@ -177,12 +193,32 @@ jobs:
           sudo add-apt-repository -y ppa:ubuntu-toolchain-r/test
           sudo dpkg --add-architecture i386
           sudo apt-get update
-          sudo apt-get install -y build-essential gcc-14 g++-14 gcc-14-multilib g++-14-multilib libc6-dev-i386 libgtk-3-dev ninja-build libpsl-dev:i386 libssl-dev:i386 pkg-config:i386 libxtst-dev libxi-dev libx11-dev libssl-dev rustc cargo
+          sudo apt-get install -y build-essential gcc-14 g++-14 gcc-14-multilib g++-14-multilib libc6-dev-i386 libgtk-3-dev ninja-build libpsl-dev:i386 libssl-dev:i386 pkg-config:i386 libxtst-dev libxi-dev libx11-dev libssl-dev ccache
 
       - name: Install CMake
         uses: jwlawson/actions-setup-cmake@v2
         with:
           cmake-version: "3.28"
+
+      - name: Get Rust Version
+        id: rust
+        shell: bash
+        run: echo "version=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Rust Build
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/cargo
+            build32/cargo
+          key: cargo-linux-${{ steps.rust.outputs.version }}-${{ hashFiles('src/instrumentation/loopback/Cargo.lock') }}
+
+      - name: Cache Compiler Output
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-linux-${{ github.run_id }}
+          restore-keys: ccache-linux-
 
       - name: Build Millennium x86 Backend
         run: |
@@ -273,7 +309,20 @@ jobs:
           bun-version: latest
 
       - name: Install Dependencies
+        env:
+          HOMEBREW_NO_INSTALL_UPGRADE: ${{ matrix.arch == 'x86_64' && '1' || '' }}
         run: brew install ninja openssl@3 libnghttp2 brotli zstd xz
+
+      - name: Get Rust Version
+        id: rust
+        shell: bash
+        run: echo "version=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Rust Build
+        uses: actions/cache@v6
+        with:
+          path: build/osx-${{ matrix.arch }}-release/cargo
+          key: cargo-macos-${{ matrix.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('src/instrumentation/loopback/Cargo.lock') }}
 
       - name: Build Millennium
         run: |
@@ -301,13 +350,18 @@ jobs:
     runs-on: ubuntu-latest
     container:
       image: archlinux:base-devel
+    env:
+      CCACHE_DIR: /home/builder/.ccache
+      CCACHE_MAXSIZE: 500M
+      CMAKE_C_COMPILER_LAUNCHER: ccache
+      CMAKE_CXX_COMPILER_LAUNCHER: ccache
 
     steps:
       - name: Setup pacman
         run: |
           printf '\n[multilib]\nInclude = /etc/pacman.d/mirrorlist\n' >> /etc/pacman.conf
           pacman -Syu --noconfirm
-          pacman -S --noconfirm git
+          pacman -S --noconfirm git ccache rust
 
           useradd -m builder
           echo "builder ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
@@ -317,14 +371,38 @@ jobs:
         with:
           submodules: true
 
-      - name: Build package
+      - name: Prepare package
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           cp -r packages/arch /home/builder/pkg
           sed -i "s/'steam'//" /home/builder/pkg/PKGBUILD
           mkdir -p /home/builder/pkg/src
           cp -r "$GITHUB_WORKSPACE" /home/builder/pkg/src/Millennium
-          chown -R builder:builder /home/builder/pkg
+
+      - name: Get Rust Version
+        id: rust
+        shell: bash
+        run: echo "version=$(rustc --version | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Rust Build
+        uses: actions/cache@v6
+        with:
+          path: |
+            /home/builder/pkg/src/Millennium/build/cargo
+            /home/builder/pkg/src/Millennium/build32/cargo
+          key: cargo-arch-${{ steps.rust.outputs.version }}-${{ hashFiles('src/instrumentation/loopback/Cargo.lock') }}
+
+      - name: Cache Compiler Output
+        uses: actions/cache@v6
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ccache-arch-${{ github.run_id }}
+          restore-keys: ccache-arch-
+
+      - name: Build package
+        run: |
+          mkdir -p "$CCACHE_DIR"
+          chown -R builder:builder /home/builder/pkg "$CCACHE_DIR"
           su builder -c "git config --global --add safe.directory /home/builder/pkg/src/Millennium"
           su builder -c 'cd /home/builder/pkg && makepkg -s --noconfirm --noextract'
 

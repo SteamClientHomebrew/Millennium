@@ -4,7 +4,7 @@
 
 Open-source modding framework for creating and managing Steam Client themes and plugins.
 
-`Windows` `Linux` 
+`Windows` `macOS` `Linux` 
 
 ![Millennium Settings Page Preview](https://github.com/user-attachments/assets/97478b09-4a98-487d-96de-e5ccb6282a73)
 
