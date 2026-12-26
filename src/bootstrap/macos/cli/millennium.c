@@ -483,12 +483,18 @@ static void agent_plist_path(char* out, size_t size)
     snprintf(out, size, "%s/Library/LaunchAgents/%s.plist", getenv("HOME"), AGENT_LABEL);
 }
 
-static int register_agent(const char* runtime)
+static int start_agent(const char* runtime, int install)
 {
     char domain[16], service[64];
     snprintf(domain, sizeof(domain), "gui/%u", (unsigned)getuid());
     snprintf(service, sizeof(service), "%s/%s", domain, AGENT_LABEL);
-    if (spawn((char*[]){ "launchctl", "print", service, NULL }, 1) == 0) return 0;
+    if (spawn((char*[]){ "launchctl", "print", service, NULL }, 1) == 0) {
+        // macOS denies task_for_pid to a watcher whose binary has been pruned from disk.
+        if (spawn((char*[]){ "launchctl", "kickstart", "-k", service, NULL }, 0) == 0) return 0;
+        fprintf(stderr, "millennium: could not restart the watcher\n");
+        return 1;
+    }
+    if (!install) return 0;
 
     char agents[PATH_MAX], plist[PATH_MAX], cli[PATH_MAX];
     snprintf(agents, sizeof(agents), "%s/Library/LaunchAgents", getenv("HOME"));
@@ -518,7 +524,7 @@ static int setup_or_install(const char* from, int install)
 
     mkpath_np(runtime, 0755);
     int result = stage_runtime(runtime, from);
-    if (result == 0 && install) result = register_agent(runtime);
+    if (result == 0) result = start_agent(runtime, install);
     close(lock);
     if (result == 0 && install) puts("millennium: installed");
     return result;
