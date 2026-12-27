@@ -45,6 +45,9 @@ pub fn mime_type_for_url(url: &str) -> &'static std::ffi::CStr {
         ".ttf" => c"font/ttf",
         ".woff" => c"font/woff",
         ".woff2" => c"font/woff2",
+        // Steam answers a route with its index page, and a route has no file extension to go by.
+        // As application/octet-stream, the browser would download the page instead of showing it.
+        _ if path.starts_with("/routes/") => c"text/html",
         _ => c"application/octet-stream",
     }
 }
@@ -106,7 +109,7 @@ pub fn local_path_from_lb_url(url: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::local_path_from_lb_url;
+    use super::{local_path_from_lb_url, mime_type_for_url};
 
     #[test]
     fn resolves_a_normal_asset_path() {
@@ -125,6 +128,21 @@ mod tests {
     fn rejects_windows_absolute_paths() {
         assert!(local_path_from_lb_url("https://steamloopback.host/C:/Windows/win.ini").is_none());
         assert!(local_path_from_lb_url("https://steamloopback.host/\\\\server\\share\\file").is_none());
+    }
+
+    #[test]
+    fn serves_routes_as_html() {
+        for route in ["library/tab/PS5", "library/home", "steamweb", "library/tab/PS5?a=1", "library/collection/v1.0"] {
+            assert_eq!(mime_type_for_url(&format!("https://steamloopback.host/routes/{route}")), c"text/html");
+        }
+    }
+
+    #[test]
+    fn keeps_the_type_of_files() {
+        assert_eq!(mime_type_for_url("https://steamloopback.host/index.html?a=1"), c"text/html");
+        assert_eq!(mime_type_for_url("https://steamloopback.host/library.js"), c"application/javascript");
+        assert_eq!(mime_type_for_url("https://steamloopback.host/routes/library/chunk.js"), c"application/javascript");
+        assert_eq!(mime_type_for_url("https://steamloopback.host/assets/unknown"), c"application/octet-stream");
     }
 
     #[test]
