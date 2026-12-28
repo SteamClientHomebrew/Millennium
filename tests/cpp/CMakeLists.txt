@@ -39,6 +39,7 @@ if(UNIX)
   add_subdirectory(posix_lifecycle)
   add_subdirectory(logger_concurrency)
   add_subdirectory(child_shutdown)
+  add_subdirectory(remove_directory)
 endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")

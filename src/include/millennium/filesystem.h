@@ -69,8 +69,8 @@ std::vector<char> read_file_bytes(const std::filesystem::path& filePath);
 void write_file(const std::filesystem::path& filePath, std::string content);
 void write_file_bytes(const std::filesystem::path& filePath, const std::vector<unsigned char>& fileContent);
 std::string get_millennium_preload_path();
-void safe_remove_directory(const std::filesystem::path& root);
 void make_writable(const std::filesystem::path& p);
+/** Deletes a folder. Symbolic links, including the path itself, are removed without touching their target. */
 bool remove_directory(const std::filesystem::path& p);
 
 /** Generate a crash dump directory path for a plugin (e.g. <steam>/millennium/crashes/<name>-<timestamp>).

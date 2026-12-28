@@ -92,9 +92,7 @@ bool head::plugin_installer::uninstall_plugin(const std::string& pluginName)
             return false;
         }
 
-        platform::safe_remove_directory(pluginPath);
-
-        return true;
+        return platform::remove_directory(pluginPath);
     } catch (const std::exception& e) {
         LOG_ERROR("Failed to uninstall {}: {}", pluginName, e.what());
         return false;
