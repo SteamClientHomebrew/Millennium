@@ -263,47 +263,51 @@ void head::theme_config_store::setup_colors()
     std::map<std::string, nlohmann::json> all_colors;
 
     for (auto& theme : all_themes) {
-        if (theme.contains("failed") || !theme.contains("data") || !theme["data"].contains("RootColors")) {
-            continue;
-        }
-
-        std::string nativeName = theme["native"].get<std::string>();
-        std::string rootFile = theme["data"]["RootColors"].get<std::string>();
-        const auto colorsPath = platform::get_millennium_path() / "themes" / platform::path_from_utf8(nativeName) / platform::path_from_utf8(rootFile);
-
-        all_colors[nativeName] = head::css_parser::parse_root_colors(colorsPath);
-
-        if (CONFIG.get({ "themes", "themeColors" }, nullptr).is_null()) CONFIG.set({ "themes", "themeColors" }, nlohmann::json::object(), /*skipPropagation=*/true);
-
-        if (CONFIG.get({ "themes", "themeColors", nativeName }, nullptr).is_null())
-            CONFIG.set({ "themes", "themeColors", nativeName }, nlohmann::json::object(), /*skipPropagation=*/true);
-
-        for (auto& color : all_colors[nativeName]) {
-            if (!color.contains("color") || !color["color"].is_string()) {
+        try {
+            if (theme.contains("failed") || !theme.contains("data") || !theme["data"].contains("RootColors")) {
                 continue;
             }
 
-            if (!color.contains("defaultColor") || !color["defaultColor"].is_string()) {
-                continue;
-            }
+            std::string nativeName = theme["native"].get<std::string>();
+            std::string rootFile = theme["data"]["RootColors"].get<std::string>();
+            const auto colorsPath = platform::get_millennium_path() / "themes" / platform::path_from_utf8(nativeName) / platform::path_from_utf8(rootFile);
 
-            if (!color.contains("type") || !color["type"].is_number_integer()) {
-                continue;
-            }
+            all_colors[nativeName] = head::css_parser::parse_root_colors(colorsPath);
 
-            const std::string colorName = color["color"].get<std::string>();
-            const std::string defaultHex = color["defaultColor"].get<std::string>();
-            const int typeEnum = color["type"].get<int>();
+            if (CONFIG.get({ "themes", "themeColors" }, nullptr).is_null()) CONFIG.set({ "themes", "themeColors" }, nlohmann::json::object(), /*skipPropagation=*/true);
 
-            auto colorValue = head::css_parser::convert_from_hex(defaultHex, static_cast<head::color_type>(typeEnum));
-            if (!colorValue.has_value()) {
-                continue;
-            }
+            if (CONFIG.get({ "themes", "themeColors", nativeName }, nullptr).is_null())
+                CONFIG.set({ "themes", "themeColors", nativeName }, nlohmann::json::object(), /*skipPropagation=*/true);
 
-            const auto existing = CONFIG.get({ "themes", "themeColors", nativeName, colorName }, nullptr);
-            if (!existing.is_string()) {
-                CONFIG.set({ "themes", "themeColors", nativeName, colorName }, colorValue.value(), /*skipPropagation=*/true);
+            for (auto& color : all_colors[nativeName]) {
+                if (!color.contains("color") || !color["color"].is_string()) {
+                    continue;
+                }
+
+                if (!color.contains("defaultColor") || !color["defaultColor"].is_string()) {
+                    continue;
+                }
+
+                if (!color.contains("type") || !color["type"].is_number_integer()) {
+                    continue;
+                }
+
+                const std::string colorName = color["color"].get<std::string>();
+                const std::string defaultHex = color["defaultColor"].get<std::string>();
+                const int typeEnum = color["type"].get<int>();
+
+                auto colorValue = head::css_parser::convert_from_hex(defaultHex, static_cast<head::color_type>(typeEnum));
+                if (!colorValue.has_value()) {
+                    continue;
+                }
+
+                const auto existing = CONFIG.get({ "themes", "themeColors", nativeName, colorName }, nullptr);
+                if (!existing.is_string()) {
+                    CONFIG.set({ "themes", "themeColors", nativeName, colorName }, colorValue.value(), /*skipPropagation=*/true);
+                }
             }
+        } catch (const std::exception& e) {
+            LOG_ERROR("Failed to set up the colors of theme '{}': {}", theme.value("native", ""), e.what());
         }
     }
 
@@ -403,69 +407,73 @@ void head::theme_config_store::setup_conditionals()
     nlohmann::json themes = head::Themes::FindAllThemes();
 
     for (auto& theme : themes) {
-        if (!theme.contains("data") || theme.contains("failed")) {
-            logger.log("Skipping invalid or failed theme.");
-            continue;
-        }
-
-        const auto& conditions = theme["data"].value("Conditions", nlohmann::json::object());
-        if (!conditions.is_object()) continue;
-
-        std::string theme_name = theme.value("native", "");
-
-        for (auto& [condition_name, condition_value] : conditions.items()) {
-            const bool is_slider = condition_value.contains("slider") && condition_value["slider"].is_object();
-            const bool has_values = condition_value.contains("values") && condition_value["values"].is_object() && !condition_value["values"].empty();
-
-            if (!is_slider && !has_values) {
-                logger.log("Skipping invalid condition: " + condition_name);
+        try {
+            if (!theme.contains("data") || theme.contains("failed")) {
+                logger.log("Skipping invalid or failed theme.");
                 continue;
             }
 
-            nlohmann::json current_conditions = CONFIG.get({ "themes", "conditions", theme_name }, nlohmann::json::object());
+            const auto& conditions = theme["data"].value("Conditions", nlohmann::json::object());
+            if (!conditions.is_object()) continue;
 
-            if (is_slider) {
-                const auto& slider = condition_value["slider"];
+            std::string theme_name = theme.value("native", "");
+
+            for (auto& [condition_name, condition_value] : conditions.items()) {
+                const bool is_slider = condition_value.contains("slider") && condition_value["slider"].is_object();
+                const bool has_values = condition_value.contains("values") && condition_value["values"].is_object() && !condition_value["values"].empty();
+
+                if (!is_slider && !has_values) {
+                    logger.log("Skipping invalid condition: " + condition_name);
+                    continue;
+                }
+
+                nlohmann::json current_conditions = CONFIG.get({ "themes", "conditions", theme_name }, nlohmann::json::object());
+
+                if (is_slider) {
+                    const auto& slider = condition_value["slider"];
+                    std::string default_value;
+
+                    if (condition_value.contains("default") && condition_value["default"].is_string()) {
+                        default_value = condition_value["default"].get<std::string>();
+                    } else if (condition_value.contains("default") && condition_value["default"].is_number()) {
+                        default_value = std::to_string(condition_value["default"].get<int>());
+                    } else if (slider.contains("min")) {
+                        default_value = std::to_string(slider["min"].get<int>());
+                    } else {
+                        default_value = "0";
+                    }
+
+                    if (!current_conditions.contains(condition_name) || !current_conditions[condition_name].is_string()) {
+                        CONFIG.set({ "themes", "conditions", theme_name, condition_name }, default_value);
+                    }
+                    continue;
+                }
+
+                const auto& values = condition_value["values"];
                 std::string default_value;
 
                 if (condition_value.contains("default") && condition_value["default"].is_string()) {
                     default_value = condition_value["default"].get<std::string>();
-                } else if (condition_value.contains("default") && condition_value["default"].is_number()) {
-                    default_value = std::to_string(condition_value["default"].get<int>());
-                } else if (slider.contains("min")) {
-                    default_value = std::to_string(slider["min"].get<int>());
                 } else {
-                    default_value = "0";
+                    default_value = values.begin().key();
+                }
+
+                if (!values.contains(default_value)) {
+                    default_value = values.begin().key();
                 }
 
                 if (!current_conditions.contains(condition_name) || !current_conditions[condition_name].is_string()) {
                     CONFIG.set({ "themes", "conditions", theme_name, condition_name }, default_value);
+                    continue;
                 }
-                continue;
-            }
 
-            const auto& values = condition_value["values"];
-            std::string default_value;
-
-            if (condition_value.contains("default") && condition_value["default"].is_string()) {
-                default_value = condition_value["default"].get<std::string>();
-            } else {
-                default_value = values.begin().key();
+                const std::string current_value = current_conditions[condition_name].get<std::string>();
+                if (!values.contains(current_value)) {
+                    CONFIG.set({ "themes", "conditions", theme_name, condition_name }, default_value);
+                }
             }
-
-            if (!values.contains(default_value)) {
-                default_value = values.begin().key();
-            }
-
-            if (!current_conditions.contains(condition_name) || !current_conditions[condition_name].is_string()) {
-                CONFIG.set({ "themes", "conditions", theme_name, condition_name }, default_value);
-                continue;
-            }
-
-            const std::string current_value = current_conditions[condition_name].get<std::string>();
-            if (!values.contains(current_value)) {
-                CONFIG.set({ "themes", "conditions", theme_name, condition_name }, default_value);
-            }
+        } catch (const std::exception& e) {
+            LOG_ERROR("Failed to set up the conditions of theme '{}': {}", theme.value("native", ""), e.what());
         }
     }
 

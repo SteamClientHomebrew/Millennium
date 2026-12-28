@@ -125,19 +125,24 @@ nlohmann::ordered_json head::Themes::FindAllThemes()
         });
 
         for (const auto& dir : dirs) {
-            auto skinJsonPath = dir.path() / "skin.json";
-            if (!std::filesystem::exists(skinJsonPath)) continue;
+            /** one unreadable theme must not hide the others, or stop Millennium from starting */
+            try {
+                auto skinJsonPath = dir.path() / "skin.json";
+                if (!std::filesystem::exists(skinJsonPath)) continue;
 
-            std::ifstream file(skinJsonPath);
-            if (!file.is_open()) continue;
+                std::ifstream file(skinJsonPath);
+                if (!file.is_open()) continue;
 
-            nlohmann::ordered_json skinData;
-            if (!(file >> skinData)) continue; /** invalid json from stream */
+                nlohmann::ordered_json skinData;
+                if (!(file >> skinData)) continue;
 
-            themes.push_back({
-                { "native", platform::path_to_utf8(dir.path().filename()) },
-                { "data",   std::move(skinData)                              }
-            });
+                themes.push_back({
+                    { "native", platform::path_to_utf8(dir.path().filename()) },
+                    { "data",   std::move(skinData)                              }
+                });
+            } catch (const std::exception& e) {
+                LOG_ERROR("Skipping theme '{}': {}", platform::path_to_utf8(dir.path().filename()), e.what());
+            }
         }
     } catch (const std::filesystem::filesystem_error& e) {
         logger.log("Filesystem error: " + std::string(e.what()));

@@ -44,6 +44,8 @@ TEST_CASE("Theme root colors", "[css_parser]")
             --short: rgba(10, 20, 30);
             --hex: #12;
             --word: #accent;
+            --no-spaces: 10,20,30;
+            --five: 10, 20, 30, 40, 50;
         })");
 
         REQUIRE(colors.size() == 1);
@@ -64,6 +66,32 @@ TEST_CASE("Theme root colors", "[css_parser]")
         css += "}\n";
 
         CHECK(parse_colors(css).size() == 10000);
+    }
+
+    SECTION("A long line is read") {
+        const std::string text(200000, 'a');
+        const json colors = parse_colors(":root {\n--image: url(" + text + ");\n/* @name " + text + " */\n--a: #ff0000;\n}");
+
+        REQUIRE(colors.size() == 1);
+        CHECK(colors[0]["name"] == text);
+    }
+
+    SECTION("Names and descriptions come from the comment above") {
+        const json colors = parse_colors(R"(:root {
+            /*
+             * @name Accent color
+             * @description Used for buttons
+             */
+            --a : #ff0000;
+            --b: #00ff00;
+            --c: #0000ff; --d: #0000ff;
+        })");
+
+        REQUIRE(colors.size() == 2);
+        CHECK(colors[0]["name"] == "Accent color");
+        CHECK(colors[0]["description"] == "Used for buttons");
+        CHECK(colors[1]["name"].is_null());
+        CHECK(colors[1]["description"].is_null());
     }
 
     SECTION("A file without a root block has no colors") {

@@ -60,6 +60,32 @@ std::optional<double> parse_channel(const std::string& text, double max)
     if (*end != '\0' || value > max) return std::nullopt;
     return value;
 }
+
+/** a line that is one whole `name: value;` declaration. no regex: libstdc++ recurses for each character of the value */
+std::optional<std::pair<std::string, std::string>> parse_declaration(const std::string& line)
+{
+    const size_t name_end = line.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-");
+    if (name_end == std::string::npos || name_end == 0) return std::nullopt;
+
+    const size_t colon = line.find_first_not_of(" \t\n\v\f\r", name_end);
+    if (colon == std::string::npos || line[colon] != ':') return std::nullopt;
+
+    const size_t end = line.find(';', colon);
+    if (end != line.size() - 1 || end == colon + 1) return std::nullopt;
+
+    return std::pair{ line.substr(0, name_end), head::css_parser::trim(line.substr(colon + 1, end - colon - 1)) };
+}
+
+/** the text after `tag` in a comment, up to the next `*` */
+std::string read_annotation(const std::string& comment, const std::string& tag)
+{
+    for (size_t at = comment.find(tag); at != std::string::npos; at = comment.find(tag, at + 1)) {
+        const size_t start = at + tag.size();
+        if (start + 1 >= comment.size() || !std::isspace(static_cast<unsigned char>(comment[start])) || comment[start + 1] == '*') continue;
+        return head::css_parser::trim(comment.substr(start, comment.find('*', start) - start));
+    }
+    return "";
+}
 } // namespace
 
 std::string head::css_parser::trim(const std::string& str)
@@ -179,6 +205,8 @@ json head::css_parser::generate_color_metadata(const std::map<std::string, std::
     for (const auto& [prop, value] : properties) {
         std::string expanded = expand_shorthand_hex(value);
         color_type type = parse_color(expanded);
+        if (type == color_type::Unknown) continue;
+
         const auto hex = convert_to_hex(expanded, type);
         /** a value with commas can also be a font list or a shadow */
         if (!hex) continue;
@@ -234,20 +262,14 @@ void head::css_parser::parse_properties(const std::string& block, std::map<std::
             continue;
         }
 
-        std::regex propRegex(R"(([\w-]+)\s*:\s*([^;]+);)");
-        std::smatch match;
-        if (std::regex_match(line, match, propRegex)) {
-            std::string propName = match[1].str();
-            std::string propValue = trim(match[2].str());
+        if (const auto declaration = parse_declaration(line)) {
+            const auto& [propName, propValue] = *declaration;
             properties[propName] = propValue;
 
             std::string name, description;
             if (!lastComment.empty()) {
-                std::regex nameRegex(R"(@name\s+([^\*]+))");
-                std::regex descRegex(R"(@description\s+([^\*]+))");
-                std::smatch nameMatch, descMatch;
-                if (std::regex_search(lastComment, nameMatch, nameRegex)) name = trim(nameMatch[1].str());
-                if (std::regex_search(lastComment, descMatch, descRegex)) description = trim(descMatch[1].str());
+                name = read_annotation(lastComment, "@name");
+                description = read_annotation(lastComment, "@description");
                 lastComment.clear();
             }
 
