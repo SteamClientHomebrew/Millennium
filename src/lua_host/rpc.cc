@@ -175,24 +175,32 @@ void rpc_client::respond_error(int id, const std::string& error)
     send_message(msg);
 }
 
-void rpc_client::enqueue_coroutine(lua_State* co)
+void rpc_client::enqueue_coroutine(coroutine_ref entry)
 {
-    m_pending_coroutines.push_back(co);
+    m_pending_coroutines.push_back(entry);
 }
 
-void rpc_client::watch_fd(uintptr_t fd, lua_State* co)
+void rpc_client::watch_fd(uintptr_t fd, coroutine_ref entry)
 {
-    m_fd_watches[fd] = co;
+    m_fd_watches[fd] = entry;
 }
 
-void rpc_client::resume_coroutine(lua_State* co)
+bool rpc_client::is_watching_fd(uintptr_t fd) const
 {
+    return m_fd_watches.find(fd) != m_fd_watches.end();
+}
+
+void rpc_client::resume_coroutine(coroutine_ref entry)
+{
+    lua_State* co = entry.co;
     int rc = lua_resume(co, 0);
     if (rc != LUA_OK && rc != LUA_YIELD) {
         const char* err = lua_tostring(co, -1);
         log_lua_error("coroutine error", err);
         lua_pop(co, 1);
     }
+    /* if the coroutine queued itself again, that entry holds its own reference */
+    luaL_unref(co, LUA_REGISTRYINDEX, entry.ref);
 }
 
 void rpc_client::run(request_handler handler)
@@ -223,8 +231,8 @@ void rpc_client::run(request_handler handler)
         while (!m_pending_coroutines.empty()) {
             auto batch = std::move(m_pending_coroutines);
             m_pending_coroutines.clear();
-            for (lua_State* co : batch) {
-                resume_coroutine(co);
+            for (const coroutine_ref& entry : batch) {
+                resume_coroutine(entry);
             }
         }
     };
@@ -255,15 +263,15 @@ void rpc_client::run(request_handler handler)
 #endif
         if (ready < 0) break;
 
-        /* resume any coroutines whose fd is now readable */
+        /* resume any coroutines whose fd is now readable, closed or broken. a closed pipe reports POLLHUP without POLLIN */
         for (size_t i = 1; i < pfds.size(); ++i) {
-            if (pfds[i].revents & POLLIN) {
+            if (pfds[i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL)) {
                 uintptr_t watched_fd = static_cast<uintptr_t>(pfds[i].fd);
                 auto it = m_fd_watches.find(watched_fd);
                 if (it != m_fd_watches.end()) {
-                    lua_State* co = it->second;
+                    coroutine_ref entry = it->second;
                     m_fd_watches.erase(it);
-                    resume_coroutine(co);
+                    resume_coroutine(entry);
                 }
             }
         }

@@ -57,16 +57,24 @@ class rpc_client
         return m_connected.load();
     }
 
-    /* async I/O support */
-    void enqueue_coroutine(lua_State* co);
-    void watch_fd(uintptr_t fd, lua_State* co);
+    /* a queued coroutine, plus the registry reference that keeps the Lua GC from freeing it */
+    struct coroutine_ref
+    {
+        lua_State* co;
+        int ref;
+    };
+
+    /* async I/O support. both take ownership of the registry reference */
+    void enqueue_coroutine(coroutine_ref entry);
+    void watch_fd(uintptr_t fd, coroutine_ref entry);
+    bool is_watching_fd(uintptr_t fd) const;
 
   private:
     bool read_message(nlohmann::json& out);
     bool send_message(const nlohmann::json& msg);
     void respond(int id, const nlohmann::json& result);
     void respond_error(int id, const std::string& error);
-    void resume_coroutine(lua_State* co);
+    void resume_coroutine(coroutine_ref entry);
 
     plugin_ipc::socket_fd m_fd;
     std::atomic<bool> m_connected{ true };
@@ -81,9 +89,9 @@ class rpc_client
     std::vector<nlohmann::json> m_deferred_notifications;
 
     /* coroutines waiting for their first resume */
-    std::vector<lua_State*> m_pending_coroutines;
+    std::vector<coroutine_ref> m_pending_coroutines;
     /* fd -> coroutine blocked on that fd becoming readable */
-    std::unordered_map<uintptr_t, lua_State*> m_fd_watches;
+    std::unordered_map<uintptr_t, coroutine_ref> m_fd_watches;
 };
 
 void log_runtime_error(const std::string& message);

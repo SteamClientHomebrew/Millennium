@@ -326,7 +326,8 @@ static int RPC_StartCoroutine(lua_State* L)
 {
     luaL_checktype(L, 1, LUA_TTHREAD);
     lua_State* co = lua_tothread(L, 1);
-    g_rpc->enqueue_coroutine(co);
+    lua_pushvalue(L, 1);
+    g_rpc->enqueue_coroutine({ co, luaL_ref(L, LUA_REGISTRYINDEX) });
     return 0;
 }
 
@@ -338,7 +339,11 @@ static int RPC_YieldReadable(lua_State* L)
         return luaL_error(L, "millennium.yield_readable() must be called from a coroutine, not the main thread");
     }
     lua_pop(L, 1);
-    g_rpc->watch_fd(fd, L);
+    if (g_rpc->is_watching_fd(fd)) {
+        return luaL_error(L, "millennium.yield_readable(): another coroutine is already waiting on this fd");
+    }
+    lua_pushthread(L);
+    g_rpc->watch_fd(fd, { L, luaL_ref(L, LUA_REGISTRYINDEX) });
     return lua_yield(L, 0);
 }
 
