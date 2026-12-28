@@ -230,6 +230,7 @@ jobs:
           export PKG_CONFIG_LIBDIR="/usr/lib/i386-linux-gnu/pkgconfig"
 
           cmake --preset=linux-release-x86 -G "Ninja" -DGITHUB_ACTION_BUILD=ON \
+            -DOPENSSL_USE_STATIC_LIBS=ON \
             -DCMAKE_SHARED_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
             -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
             -DCMAKE_LIBRARY_PATH="/usr/lib/i386-linux-gnu" \
@@ -249,6 +250,7 @@ jobs:
           export PKG_CONFIG_LIBDIR="/usr/lib/x86_64-linux-gnu/pkgconfig:/usr/lib/pkgconfig:/usr/share/pkgconfig"
 
           cmake --preset=linux-release -G "Ninja" -DGITHUB_ACTION_BUILD=ON \
+            -DOPENSSL_USE_STATIC_LIBS=ON \
             -DCMAKE_SHARED_LINKER_FLAGS="-static-libstdc++ -static-libgcc" \
             -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
           cmake --build build --config Release -- -j$(nproc)
@@ -266,7 +268,7 @@ jobs:
           cp build/libmillennium_luavm_x64 ~/build/usr/lib/millennium/
           cp build/libmillennium_bootstrap_x64.so ~/build/usr/lib/millennium/
 
-      - name: Check Linux release glibc requirements
+      - name: Check Linux release library requirements
         run: bash scripts/linux/check-release-glibc.sh "$HOME/build/usr/lib/millennium"
 
       - name: Upload Build Artifact

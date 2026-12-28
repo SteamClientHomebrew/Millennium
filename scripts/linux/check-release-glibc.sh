@@ -31,6 +31,12 @@ for artifact in "$artifact_dir"/*; do
         printf '%s dynamically links libstdc++\n' "$artifact" >&2
         failed=1
     fi
+
+    # Distros ship different OpenSSL sonames, so release builds must link it statically.
+    if LC_ALL=C readelf --dynamic --wide "$artifact" | grep -qE 'Shared library: \[lib(ssl|crypto)\.'; then
+        printf '%s dynamically links OpenSSL\n' "$artifact" >&2
+        failed=1
+    fi
 done
 
 exit "$failed"
