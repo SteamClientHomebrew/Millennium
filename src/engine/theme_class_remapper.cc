@@ -13,6 +13,7 @@ namespace
 constexpr double k_outdated_table_presence = 0.5;
 constexpr size_t k_stable_hash_min_length = 21;
 constexpr size_t k_stable_hash_max_length = 23;
+constexpr size_t k_max_rule_selectors = 256;
 
 constexpr std::array<std::string_view, 4> k_unexpanded_names = { "gpfocus", "gpfocuswithin", "Focusable", "Panel" };
 
@@ -122,6 +123,203 @@ bool is_class_chain(std::string_view text, size_t dot_index)
     size_t k = dot_index;
     while (k > 0 && is_class_char(text[k - 1])) k--;
     return k > 0 && text[k - 1] == '.';
+}
+
+bool contains_nested_block(std::string_view css, size_t i)
+{
+    while (i < css.size() && css[i] != '}') {
+        if (css[i] == '{') return true;
+        if (css[i] == '/' && i + 1 < css.size() && css[i + 1] == '*') i = skip_comment(css, i);
+        else if (css[i] == '"' || css[i] == '\'') i = skip_string(css, i);
+        else if (css[i] == '\\') i += 2;
+        else if (starts_with_url(css, i)) i = skip_url(css, i);
+        else i++;
+    }
+    return false;
+}
+
+struct name_list
+{
+    size_t begin;
+    size_t end;
+    std::vector<std::string> members;
+};
+
+struct compound_selector
+{
+    std::vector<const name_list*> lists;
+    bool indexed = false;
+    bool has_tag = false;
+    bool has_parent_reference = false;
+    char combinator = 0;
+};
+
+struct complex_selector
+{
+    size_t begin = 0;
+    size_t end = 0;
+    std::vector<compound_selector> compounds;
+};
+
+/** Returns nothing when the parentheses don't balance. `lists` must be sorted by position. */
+std::vector<complex_selector> parse_selector_list(std::string_view text, const std::vector<name_list>& lists)
+{
+    std::vector<complex_selector> selectors(1);
+    auto next_list = lists.begin();
+    char combinator = 0;
+    int depth = 0;
+    size_t i = 0;
+
+    while (i < text.size()) {
+        const char c = text[i];
+        if (c == '/' && i + 1 < text.size() && text[i + 1] == '*') {
+            i = skip_comment(text, i);
+            continue;
+        }
+
+        complex_selector& selector = selectors.back();
+        if (depth == 0) {
+            if (c == ',') {
+                selectors.emplace_back();
+                combinator = 0;
+                i++;
+                continue;
+            }
+            const bool space = std::isspace(static_cast<unsigned char>(c));
+            if (space || c == '>' || c == '+' || c == '~') {
+                if (!space) {
+                    if (selector.end == 0) selector.begin = i;
+                    selector.end = i + 1;
+                }
+                if (!space || combinator == 0) combinator = space ? ' ' : c;
+                i++;
+                continue;
+            }
+            if (selector.end == 0) selector.begin = i;
+            if (selector.compounds.empty() || combinator != 0) {
+                if (!selector.compounds.empty()) selector.compounds.back().combinator = combinator;
+                selector.compounds.emplace_back();
+                selector.compounds.back().has_tag = c == '\\' || is_class_start(c) || static_cast<unsigned char>(c) >= 0x80;
+                combinator = 0;
+            }
+        }
+
+        size_t end = i + 1;
+        if (next_list != lists.end() && next_list->begin == i) {
+            if (depth == 0) selector.compounds.back().lists.push_back(&*next_list);
+            end = next_list->end;
+            ++next_list;
+        } else if (c == '\\') {
+            end = std::min(i + 2, text.size());
+        } else if (c == '"' || c == '\'') {
+            end = skip_string(text, i);
+        } else if (c == '[') {
+            while (end < text.size() && text[end] != ']') end = text[end] == '"' || text[end] == '\'' ? skip_string(text, end) : end + 1;
+            end = std::min(end + 1, text.size());
+        } else if (c == '(') {
+            depth++;
+        } else if (c == ')') {
+            if (--depth < 0) return {};
+        } else if (depth == 0) {
+            if (c == '.' || c == '#') selector.compounds.back().indexed = true;
+            if (c == '&') selector.compounds.back().has_parent_reference = true;
+        }
+
+        if (depth == 0) selector.end = end;
+        i = end;
+    }
+    return depth == 0 ? selectors : std::vector<complex_selector>{};
+}
+
+const name_list* shortest_list(const compound_selector& compound, const name_list* best = nullptr)
+{
+    for (const name_list* list : compound.lists) {
+        if (!best || list->members.size() < best->members.size()) best = list;
+    }
+    return best;
+}
+
+/**
+ * Chromium looks rules up by a class in the last compound, and rejects the others by the classes of their ancestors.
+ * It can do neither with an :is() that has several entries, so pick the one list to write out for that.
+ */
+const name_list* list_to_write_out(const complex_selector& selector, bool has_nested_rules)
+{
+    if (selector.compounds.empty()) return nullptr;
+
+    const compound_selector& subject = selector.compounds.back();
+    if (subject.indexed || subject.has_parent_reference) return nullptr;
+    /** A nested "&" is looked up by the parent's tag, but only while the parent is a single selector. */
+    if (subject.has_tag && has_nested_rules) return nullptr;
+    if (const name_list* list = shortest_list(subject)) return list;
+
+    const name_list* best = nullptr;
+    for (size_t i = 0; i + 1 < selector.compounds.size(); i++) {
+        const compound_selector& compound = selector.compounds[i];
+        if (compound.combinator != ' ' && compound.combinator != '>') continue;
+        if (compound.indexed) return nullptr;
+        best = shortest_list(compound, best);
+    }
+    return best;
+}
+
+std::string write_out_lists(std::string text, const std::vector<name_list>& lists, bool has_nested_rules)
+{
+    if (lists.empty()) return text;
+
+    const std::vector<complex_selector> selectors = parse_selector_list(text, lists);
+    const std::string_view source = text;
+    std::string out;
+    std::unordered_set<std::string> written;
+    size_t total = selectors.size();
+    size_t previous_end = 0;
+    bool changed = false;
+
+    for (const complex_selector& selector : selectors) {
+        std::vector<std::string> variants;
+        const name_list* list = list_to_write_out(selector, has_nested_rules);
+        if (list && total + list->members.size() - 1 <= k_max_rule_selectors) {
+            total += list->members.size() - 1;
+            changed = true;
+            for (const auto& member : list->members) {
+                std::string variant(source.substr(selector.begin, list->begin - selector.begin));
+                variant.append(member).append(source.substr(list->end, selector.end - list->end));
+                variants.push_back(std::move(variant));
+            }
+        } else {
+            /** An empty selector makes the whole rule invalid, and has to stay that way. */
+            if (selector.end == 0) return text;
+            variants.emplace_back(source.substr(selector.begin, selector.end - selector.begin));
+        }
+
+        bool first = true;
+        for (const auto& variant : variants) {
+            if (!written.insert(variant).second) continue;
+            if (first) out.append(source.substr(previous_end, selector.begin - previous_end));
+            else out.push_back(',');
+            out.append(variant);
+            first = false;
+        }
+        previous_end = selector.end;
+    }
+
+    if (!changed) return text;
+    out.append(source.substr(previous_end));
+    return out;
+}
+
+std::string join_members(const std::vector<std::string>& members)
+{
+    if (members.empty()) return {};
+    if (members.size() == 1) return members.front();
+
+    std::string joined = ":is(";
+    for (size_t m = 0; m < members.size(); m++) {
+        if (m) joined.push_back(',');
+        joined.append(members[m]);
+    }
+    joined.push_back(')');
+    return joined;
 }
 
 } // namespace
@@ -238,7 +436,7 @@ bool theme_class_remapper::active() const
     return m_active;
 }
 
-std::string theme_class_remapper::expand_multi(const std::string& token) const
+std::vector<std::string> theme_class_remapper::expand_multi(const std::string& token) const
 {
     const auto found = m_table.multi.find(token);
     if (found == m_table.multi.end()) return {};
@@ -248,19 +446,10 @@ std::string theme_class_remapper::expand_multi(const std::string& token) const
         if (is_valid_identifier(beta_class)) members.push_back("." + beta_class);
     }
 
-    if (members.empty()) return {};
-    if (members.size() == 1) return members.front();
-
-    std::string joined = ":is(";
-    for (size_t m = 0; m < members.size(); m++) {
-        if (m) joined.push_back(',');
-        joined.append(members[m]);
-    }
-    joined.push_back(')');
-    return joined;
+    return members;
 }
 
-std::string theme_class_remapper::expand_name(const std::string& token) const
+std::vector<std::string> theme_class_remapper::expand_name(const std::string& token) const
 {
     const auto named = m_table.names.find(token);
     if (named == m_table.names.end() || std::find(k_unexpanded_names.begin(), k_unexpanded_names.end(), token) != k_unexpanded_names.end()) return {};
@@ -271,16 +460,7 @@ std::string theme_class_remapper::expand_name(const std::string& token) const
         if (is_valid_identifier(beta_class)) members.push_back("." + beta_class);
     }
 
-    if (members.empty()) return {};
-    if (members.size() == 1) return members.front();
-
-    std::string joined = ":is(";
-    for (size_t m = 0; m < members.size(); m++) {
-        if (m) joined.push_back(',');
-        joined.append(members[m]);
-    }
-    joined.push_back(')');
-    return joined;
+    return members;
 }
 
 std::string theme_class_remapper::rewrite_animation_names(std::string_view text, stats& counters) const
@@ -317,10 +497,11 @@ std::string theme_class_remapper::rewrite_animation_names(std::string_view text,
     return out;
 }
 
-std::string theme_class_remapper::rewrite_selector(std::string_view selector, stats& counters) const
+std::string theme_class_remapper::rewrite_selector(std::string_view selector, bool has_nested_rules, stats& counters) const
 {
     std::string out;
     out.reserve(selector.size() + 32);
+    std::vector<name_list> lists;
     size_t i = 0;
 
     while (i < selector.size()) {
@@ -363,24 +544,30 @@ std::string theme_class_remapper::rewrite_selector(std::string_view selector, st
                 out.push_back('.');
                 out.append(mapped->second);
                 counters.remapped++;
-            } else if (const std::string tied = expand_multi(token); !tied.empty()) {
-                out.append(tied);
+            } else if (const auto tied = expand_multi(token); !tied.empty()) {
+                const size_t begin = out.size();
+                out.append(join_members(tied));
+                if (tied.size() > 1) lists.push_back({ begin, out.size(), tied });
                 counters.remapped++;
             } else if (is_stable_hash_shape(token)) {
                 out.push_back('.');
                 out.append(token);
                 counters.unmapped++;
-            } else if (const std::string expanded = expand_name(token); !expanded.empty()) {
-                const bool expanded_is_list = expanded.starts_with(":is(");
+            } else if (const auto names = expand_name(token); !names.empty()) {
+                const std::string expanded = join_members(names);
+                const bool expanded_is_list = names.size() > 1;
                 const std::string_view members = expanded_is_list ? std::string_view(expanded).substr(4, expanded.size() - 5) : std::string_view();
                 const bool already_expanded = expanded_is_list && out.ends_with(":is(") && selector.substr(i).starts_with(members) &&
                                               selector.substr(i + members.size()).starts_with(')');
+                const size_t begin = already_expanded ? out.size() - 4 : out.size();
                 if (already_expanded) {
-                    out.append(members);
-                    i += members.size();
+                    out.append(members).push_back(')');
+                    lists.push_back({ begin, out.size(), names });
+                    i += members.size() + 1;
                     continue;
                 }
                 out.append(expanded);
+                if (expanded_is_list) lists.push_back({ begin, out.size(), names });
                 counters.expanded++;
             } else {
                 out.push_back('.');
@@ -393,7 +580,7 @@ std::string theme_class_remapper::rewrite_selector(std::string_view selector, st
         out.push_back(c);
         i++;
     }
-    return out;
+    return write_out_lists(std::move(out), lists, has_nested_rules);
 }
 
 namespace
@@ -570,7 +757,7 @@ std::string theme_class_remapper::rewrite_script(std::string_view script, stats*
             if (const auto mapped = m_table.map.find(std::string(token)); mapped != m_table.map.end()) {
                 out.append(mapped->second);
                 counters.remapped++;
-            } else if (const std::string tied = after_dot ? expand_multi(std::string(token)) : std::string(); !tied.empty()) {
+            } else if (const std::string tied = after_dot ? join_members(expand_multi(std::string(token))) : std::string(); !tied.empty()) {
                 out.pop_back();
                 out.append(tied);
                 counters.remapped++;
@@ -579,7 +766,7 @@ std::string theme_class_remapper::rewrite_script(std::string_view script, stats*
                 counters.unmapped++;
             }
         } else if (selector_position && expand_names) {
-            const std::string expanded = expand_name(std::string(token));
+            const std::string expanded = join_members(expand_name(std::string(token)));
             if (expanded.empty()) {
                 out.append(token);
             } else {
@@ -665,7 +852,7 @@ std::string theme_class_remapper::rewrite(std::string_view css, stats* out_stats
                     else next = context == block_kind::declarations ? block_kind::declarations : block_kind::rules;
                 } else {
                     out.append(css.substr(flushed, prelude_start - flushed));
-                    out.append(rewrite_selector(prelude, counters));
+                    out.append(rewrite_selector(prelude, contains_nested_block(css, i + 1), counters));
                     flushed = i;
                     next = block_kind::declarations;
                 }
