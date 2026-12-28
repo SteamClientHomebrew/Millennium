@@ -61,6 +61,8 @@ class plugin_webkit_store
     void add(const item& webkit_item);
     bool remove(const item& webkit_item);
     void clear();
+    /** swap the whole list at once, so readers never see it empty or half filled */
+    void replace_all(std::vector<item> items);
 
   private:
     std::vector<item> m_webkit_store;

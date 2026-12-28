@@ -155,6 +155,8 @@ void plugin_loader::devtools_connection_hdlr(std::shared_ptr<cdp_client> cdp)
 
         this->m_ffi_binder = std::make_shared<ffi_binder>(m_cdp, m_plugin_manager, m_ipc_main);
         this->m_ffi_binder->init();
+        /** the world manager attaches to open pages right away and reads the store only once per page */
+        this->setup_webkit_shims();
         this->world_mgr = std::make_unique<webkit_world_mgr>(m_cdp, m_plugin_manager, m_network_hook_ctl, m_plugin_webkit_store);
     });
 
@@ -319,7 +321,7 @@ void plugin_loader::register_packed_plugin_resources(const std::vector<plugin_ma
 void plugin_loader::setup_webkit_shims()
 {
     logger.log("Injecting webkit shims...");
-    m_plugin_webkit_store->clear();
+    std::vector<plugin_webkit_store::item> items;
 
     const auto plugins = this->m_plugin_manager->get_all_plugins();
 
@@ -329,16 +331,18 @@ void plugin_loader::setup_webkit_shims()
         if (plugin.format == plugin_manager::plugin_format::star) {
             if (plugin.has_webkit_js) {
                 const auto vpath = std::filesystem::path("/star") / plugin.plugin_name / "webkit.js";
-                m_plugin_webkit_store->add({ plugin.plugin_name, vpath, plugin_manager::plugin_format::star });
+                items.push_back({ plugin.plugin_name, vpath, plugin_manager::plugin_format::star });
             }
             continue;
         }
 
         const auto abs_path = std::filesystem::path(platform::environment::get("MILLENNIUM__PLUGINS_PATH")) / plugin.plugin_webkit_path;
         if (std::filesystem::exists(abs_path)) {
-            m_plugin_webkit_store->add({ plugin.plugin_name, abs_path, plugin_manager::plugin_format::loose_files });
+            items.push_back({ plugin.plugin_name, abs_path, plugin_manager::plugin_format::loose_files });
         }
     }
+
+    m_plugin_webkit_store->replace_all(std::move(items));
 }
 
 std::string plugin_loader::cdp_generate_bootstrap_module(const std::vector<std::string>& modules)

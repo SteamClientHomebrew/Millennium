@@ -37,6 +37,7 @@
 #include "mep/console_capture.h"
 
 #include <chrono>
+#include <limits>
 
 ffi_binder::ffi_binder(std::shared_ptr<cdp_client> client, std::shared_ptr<plugin_manager> plugin_manager, std::shared_ptr<ipc_main> ipc_main)
     : m_client(client), m_plugin_manager(std::move(plugin_manager)), m_ipc_main(std::move(ipc_main))
@@ -59,6 +60,15 @@ void ffi_binder::init()
     {
         if (auto self = weak_self.lock()) self->execution_ctx_destroyed_hdlr(params);
     }));
+    /** for a detach, "sessionId" is the session that went away */
+    for (const char* event : { "Runtime.executionContextsCleared", "Target.detachedFromTarget" }) {
+        m_internal_tokens.push_back(m_client->on(event, [weak_self](const json& params)
+        {
+            const auto session = params.find("sessionId");
+            if (session == params.end() || !session->is_string()) return;
+            if (auto self = weak_self.lock()) self->prune_pending_isolated(session->get<std::string>());
+        }));
+    }
 }
 
 ffi_binder::~ffi_binder()
@@ -86,7 +96,7 @@ void ffi_binder::register_isolated_ctx(const std::string& plugin_name, int isola
     logger.log("ffi_binder: registered isolated ctx {} for plugin '{}'", isolated_ctx_id, plugin_name);
 }
 
-void ffi_binder::callback_into_js(const json params, const int request_id, ordered_json result)
+void ffi_binder::callback_into_js(const json params, const int request_id, ordered_json result, bool wait_for_result)
 {
     json eval_params = {
         { "expression", std::format("window.{}.__handleResponse({}, {})", ffi_constants::frontend_binding_name, request_id, result.dump()) }
@@ -99,7 +109,10 @@ void ffi_binder::callback_into_js(const json params, const int request_id, order
         eval_params["contextId"] = params["executionContextId"];
     }
 
-    auto eval_result = m_client->send_host("Runtime.evaluate", eval_params, params["sessionId"].get<std::string>()).get();
+    auto response = m_client->send_host("Runtime.evaluate", eval_params, params["sessionId"].get<std::string>());
+    if (!wait_for_result) return;
+
+    auto eval_result = response.get();
     if (eval_result.contains("exceptionDetails")) {
         LOG_ERROR("ffi_binder: failed to evaluate callback: {}", eval_result["exceptionDetails"].dump());
         return;
@@ -440,6 +453,29 @@ void ffi_binder::plugin_console_hdlr(const json& params)
     mep::console_capture::instance().push_direct(plugin, level, msg, source, file, line);
 }
 
+/**
+ * Answer a caller we don't trust, so its promise rejects instead of hanging forever.
+ * Everything in the payload is hostile here: nothing but the call id is read, and a malformed call stays unanswered.
+ */
+void ffi_binder::refuse_call(const json& params)
+{
+    if (!is_valid_request(params) || !params["payload"].is_string() || !params["executionContextId"].is_number_integer()) return;
+
+    const std::string& raw = params["payload"].get_ref<const std::string&>();
+    if (raw.size() > max_refused_payload_size) return;
+
+    const json payload = json::parse(raw, nullptr, false);
+    if (!payload.is_object()) return;
+    const auto call_id = payload.find("call_id");
+    if (call_id == payload.end() || !call_id->is_number_integer() || *call_id < 0 || *call_id > std::numeric_limits<int>::max()) return;
+
+    try {
+        /** don't wait for the page to run it, a busy page could otherwise hold on to our callback threads */
+        callback_into_js(params, call_id->get<int>(), { { "success", false }, { "returnJson", "\"FFI access denied\"" } }, false);
+    } catch (const cdp_cancelled&) {
+    }
+}
+
 void ffi_binder::binding_call_hdlr(const json& params)
 {
     if (params.contains("sessionId") && params["sessionId"].is_string() && !m_client->is_session_active(params["sessionId"].get<std::string>())) return;
@@ -451,6 +487,7 @@ void ffi_binder::binding_call_hdlr(const json& params)
     const ffi_access::caller who = ffi_access::classify(params.value(cdp_client::caller_context_key, json()));
 
     if (who == ffi_access::caller::none) {
+        refuse_call(params);
         return;
     }
 
@@ -561,6 +598,85 @@ void ffi_binder::execution_ctx_created_hdlr(const json& params)
         return;
     }
 
+    const json aux = context.value("auxData", json::object());
+    const auto frame = aux.find("frameId");
+    if (frame == aux.end() || !frame->is_string()) {
+        install_bindings(context, session_id);
+        return;
+    }
+
+    const std::string frame_id = frame->get<std::string>();
+    const bool is_isolated = aux.value("type", json()) == "isolated";
+    if (is_isolated && context.value("origin", json("")) == "") {
+        if (const auto resolved = resolve_isolated_ctx(context, frame_id, session_id)) install_bindings(*resolved, session_id);
+        return;
+    }
+
+    install_bindings(context, session_id);
+    if (!is_isolated) bind_pending_isolated(frame_id, session_id);
+}
+
+std::optional<json> ffi_binder::resolve_isolated_ctx(const json& context, const std::string& frame_id, const std::string& session_id)
+{
+    /**
+     * the default context's event may have been handled already, on another thread. the client is updated before any event is
+     * dispatched, so checking it under the lock means either we see the origin here, or bind_pending_isolated sees this entry.
+     */
+    std::lock_guard<std::mutex> lock(m_pending_isolated_mutex);
+    auto live = m_client->get_execution_context(session_id, context["id"].get<int>());
+    if (!live) return std::nullopt;
+    if (live->value("origin", json("")) != "") return live;
+
+    m_pending_isolated[session_id][frame_id].push_back(std::move(*live));
+    return std::nullopt;
+}
+
+void ffi_binder::bind_pending_isolated(const std::string& frame_id, const std::string& session_id)
+{
+    std::vector<json> ready;
+    {
+        std::lock_guard<std::mutex> lock(m_pending_isolated_mutex);
+        const auto frames = m_pending_isolated.find(session_id);
+        if (frames == m_pending_isolated.end()) return;
+        const auto worlds = frames->second.find(frame_id);
+        if (worlds == frames->second.end()) return;
+
+        std::vector<json> waiting;
+        for (const json& context : worlds->second) {
+            auto live = m_client->get_execution_context(session_id, context["id"].get<int>());
+            if (!live) continue;
+            auto& list = live->value("origin", json("")) == "" ? waiting : ready;
+            list.push_back(std::move(*live));
+        }
+
+        if (!waiting.empty()) {
+            worlds->second = std::move(waiting);
+        } else {
+            frames->second.erase(worlds);
+            if (frames->second.empty()) m_pending_isolated.erase(frames);
+        }
+    }
+
+    for (const json& context : ready) install_bindings(context, session_id);
+}
+
+void ffi_binder::prune_pending_isolated(const std::string& session_id)
+{
+    /** ask the client what's left instead of dropping everything, worlds of the next document may be waiting already */
+    std::lock_guard<std::mutex> lock(m_pending_isolated_mutex);
+    const auto frames = m_pending_isolated.find(session_id);
+    if (frames == m_pending_isolated.end()) return;
+
+    std::erase_if(frames->second, [&](auto& frame)
+    {
+        std::erase_if(frame.second, [&](const json& context) { return !m_client->get_execution_context(session_id, context["id"].get<int>()); });
+        return frame.second.empty();
+    });
+    if (frames->second.empty()) m_pending_isolated.erase(frames);
+}
+
+void ffi_binder::install_bindings(const json& context, const std::string& session_id)
+{
     std::vector<const char*> bindings;
     switch (ffi_access::classify(context)) {
         case ffi_access::caller::none:
@@ -596,6 +712,10 @@ void ffi_binder::execution_ctx_destroyed_hdlr(const json& params)
     }
 
     const int dead_ctx_id = params["executionContextId"].get<int>();
+
+    if (const auto session = params.find("sessionId"); session != params.end() && session->is_string()) {
+        prune_pending_isolated(session->get<std::string>());
+    }
 
     std::lock_guard<std::mutex> lock(m_ctx_mutex);
 

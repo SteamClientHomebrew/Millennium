@@ -31,6 +31,7 @@ include(Catch)
 catch_discover_tests(millennium_cpp_tests)
 
 add_subdirectory(cdp_shutdown)
+add_subdirectory(webkit_origin)
 
 if(UNIX)
   add_subdirectory(posix_lifecycle)

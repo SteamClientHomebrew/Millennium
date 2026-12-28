@@ -143,6 +143,12 @@ class cdp_client : public std::enable_shared_from_this<cdp_client>
     bool is_session_active(const std::string& session_id) const;
     bool is_target_active(const std::string& target_id) const;
 
+    /**
+     * the live description of an execution context, or nullopt once it's gone. event callbacks run on a pool and can be
+     * reordered, this can't: it always reflects every event received so far.
+     */
+    std::optional<json> get_execution_context(const std::string& session_id, int context_id) const;
+
     /** check if the client is still running */
     bool is_active() const
     {
@@ -184,7 +190,18 @@ class cdp_client : public std::enable_shared_from_this<cdp_client>
     std::unordered_set<std::string> m_closed_targets;
     std::unordered_set<std::string> m_closed_sessions;
 
-    std::unordered_map<std::string, std::unordered_map<int, json>> m_execution_contexts;
+    /** the origin a frame's document reported through its default context */
+    struct frame_origin
+    {
+        int default_ctx_id;
+        std::string origin;
+    };
+
+    /** guards the three context tables below. never held while calling out or taking another lock */
+    mutable std::mutex m_contexts_mutex;
+    std::unordered_map<std::string, std::unordered_map<int, json>> m_execution_contexts;             // session -> context id -> context
+    std::unordered_map<std::string, std::unordered_map<std::string, frame_origin>> m_frame_origins;  // session -> frame id -> origin
+    std::unordered_map<std::string, std::unordered_set<int>> m_originless_contexts;                  // session -> isolated contexts CEF gave no origin
     using cancelled_requests = std::vector<std::shared_ptr<async_request>>;
     bool owner_closed_locked(const async_request& request) const;
     bool bind_session_locked(const std::string& session, const std::string& target, const std::string& parent);
@@ -193,6 +210,7 @@ class cdp_client : public std::enable_shared_from_this<cdp_client>
     static void fail_request(const std::shared_ptr<async_request>& request, std::exception_ptr error);
     void process_lifecycle(const std::string& method, const json& params, const std::string& parent);
     void track_execution_contexts(const std::string& method, json& params, const std::string& session);
+    void track_context_created_locked(json& context, int id, const std::string& session);
 
     /** event subscriptions (e.g., "Page.frameNavigated"). multiple listeners per event */
     struct event_listener
