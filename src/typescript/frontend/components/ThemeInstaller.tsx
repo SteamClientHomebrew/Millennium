@@ -80,27 +80,13 @@ export const StartThemeInstaller = async (data: any, props: InstallerProps): Pro
 	const isInstalled = await backend.themes.isInstalled(owner, repo);
 	const { ShowMessageBox } = props;
 
-	const UninstallTheme = (resolve: (value: unknown) => void) => {
-		backend.themes.uninstall(owner, repo).then((response) => {
-			if (!response?.success) {
-				ShowMessageBox(formatString(locale.errorFailedToUninstallTheme, response?.message ?? locale.strUnknown), locale.errorMessageTitle, {
-					onOK: () => props?.modal?.Close?.(),
-					onCancel: () => props?.modal?.Close?.(),
-				});
-				resolve(false);
-				return;
-			}
-
-			resolve(true);
-		});
-	};
-
 	if (isInstalled) {
 		const shouldContinueInstall = await new Promise((resolve) => {
 			ShowMessageBox(locale.warningThemeAlreadyInstalled, locale.warningConflictingFiles, {
 				strCancelButtonText: locale.strNeverMind,
 				strOKButtonText: locale.strReinstall,
-				onOK: UninstallTheme.bind(null, resolve),
+				/** the backend replaces the existing theme folder when it installs */
+				onOK: () => resolve(true),
 				onCancel: () => {
 					resolve(false);
 					props?.modal?.Close?.();

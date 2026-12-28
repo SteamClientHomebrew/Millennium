@@ -69,12 +69,20 @@ nlohmann::json head::theme_installer::create_successful_response()
 
 std::optional<nlohmann::json> head::theme_installer::get_theme_from_github(const std::string& repo, const std::string& owner, [[maybe_unused]] bool asString)
 {
+    /** themes without a github block would all match an empty pair */
+    if (repo.empty() || owner.empty()) return std::nullopt;
+
+    std::optional<nlohmann::json> match;
     nlohmann::json themes = head::Themes::FindAllThemes();
     for (auto& theme : themes) {
         auto github = theme.value("data", nlohmann::json::object()).value("github", nlohmann::json::object());
-        if (github.value("owner", "") == owner && github.value("repo_name", "") == repo) return theme;
+        if (github.value("owner", "") != owner || github.value("repo_name", "") != repo) continue;
+
+        /** the installer always uses the repo name as the folder name, so prefer it over copies of the theme */
+        if (theme.value("native", "") == repo) return theme;
+        if (!match) match = theme;
     }
-    return std::nullopt;
+    return match;
 }
 
 bool head::theme_installer::is_theme_installed(const std::string& repo, const std::string& owner)
@@ -91,16 +99,13 @@ bool head::theme_installer::is_theme_installed(const std::string& repo, const st
     return installed;
 }
 
-nlohmann::json head::theme_installer::uninstall_theme(std::shared_ptr<theme_config_store> themeConfig, const std::string& repo, const std::string& owner)
+nlohmann::json head::theme_installer::uninstall_theme(std::shared_ptr<theme_config_store> themeConfig, const std::string& native)
 {
-    logger.log("uninstall_theme: {}/{}", owner, repo);
+    logger.log("uninstall_theme: {}", native);
 
-    auto themeOpt = get_theme_from_github(repo, owner);
-    if (!themeOpt) return create_error_response("Couldn't locate theme on disk!");
+    if (!vfs_access::is_single_name(native)) return create_error_response("Invalid theme folder name");
 
-    if (!themeOpt->contains("native")) return create_error_response("Theme does not have a native path!");
-
-    std::filesystem::path path = get_themes_folder() / platform::path_from_utf8(themeOpt->value("native", std::string()));
+    std::filesystem::path path = get_themes_folder() / platform::path_from_utf8(native);
     if (!std::filesystem::exists(path)) return create_error_response("Theme path does not exist!");
 
     if (!platform::remove_directory(path)) return create_error_response("Failed to delete theme folder");

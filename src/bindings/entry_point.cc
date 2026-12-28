@@ -124,7 +124,7 @@ head::millennium_backend::millennium_backend(std::shared_ptr<network_hook_ctl> n
         register_function(Core_DoesThemeUseAccentColor),
         register_function(Core_GetThemeColorOptions, "theme_name"),
         register_function(Core_InstallTheme, "owner", "repo"),
-        register_function(Core_UninstallTheme, "owner", "repo"),
+        register_function(Core_UninstallTheme, "native"),
         register_function(Core_DownloadThemeUpdate, "native"),
         register_function(Core_IsThemeInstalled, "owner", "repo"),
         register_function(Core_GetThemeFromGitPair, "repo", "owner", "asString"),
@@ -436,7 +436,7 @@ builtin_payload head::millennium_backend::Core_InstallTheme(const builtin_payloa
 builtin_payload head::millennium_backend::Core_UninstallTheme(const builtin_payload& args)
 {
     if (auto theme_updater = m_updater->get_theme_updater().lock()) {
-        return theme_updater->uninstall_theme(m_theme_config, args["repo"], args["owner"]);
+        return theme_updater->uninstall_theme(m_theme_config, args["native"]);
     }
 
     LOG_ERROR("Failed to lock theme_updater, it likely shutdown.");
