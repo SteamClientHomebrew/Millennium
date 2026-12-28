@@ -28,7 +28,7 @@ target_include_directories(millennium_cdp_reconnect_test BEFORE PRIVATE
 )
 target_link_libraries(millennium_cdp_reconnect_test PRIVATE Threads::Threads nlohmann_json::nlohmann_json)
 
-foreach(_mode reload stale-script lifecycle exception-capture)
+foreach(_mode reload stale-script lifecycle exception-capture new-pipe)
   add_test(NAME cdp_reconnect_${_mode} COMMAND millennium_cdp_reconnect_test ${_mode})
   set_tests_properties(cdp_reconnect_${_mode} PROPERTIES TIMEOUT 15)
 endforeach()

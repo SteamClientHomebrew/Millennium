@@ -38,7 +38,7 @@
 
 using namespace std::chrono_literals;
 
-#ifdef __linux__
+#if defined(_WIN32) || defined(__linux__)
 std::mutex g_cdp_pipe_mutex;
 std::condition_variable g_cdp_pipe_cv;
 int g_cdp_pipe_generation = 0;
@@ -165,6 +165,10 @@ void socket_utils::connect_socket(std::shared_ptr<socket_t> socket_props)
 {
     if (g_connect_hook) {
         g_connect_hook(std::move(socket_props));
+#if defined(_WIN32) || defined(__linux__)
+        std::lock_guard<std::mutex> lock(g_cdp_pipe_mutex);
+        pipe_generation = g_cdp_pipe_generation;
+#endif
     }
 }
 
@@ -375,17 +379,70 @@ reconnect_run_result run_two_connections()
     loader->shutdown();
     return out;
 }
+
+/** The loader must reconnect only once there is a new pipe, and stop waiting for one when Steam exits. */
+void run_new_pipe()
+{
+#if defined(_WIN32) || defined(__linux__)
+    const auto start_web_helper = []
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_cdp_pipe_mutex);
+            g_cdp_pipe_generation++;
+        }
+        g_cdp_pipe_cv.notify_all();
+    };
+
+    std::atomic<int> connections{ 0 };
+    g_connect_hook = [&](std::shared_ptr<socket_utils::socket_t>)
+    {
+        /* On the first start, the web helper is launched after the loader began to connect. */
+        if (connections.fetch_add(1) == 0) start_web_helper();
+    };
+
+    auto loader = std::make_shared<plugin_loader>(std::make_shared<plugin_manager>(), std::make_shared<millennium_updater>());
+    std::atomic<bool> stopped{ false };
+    std::thread frontends([&]
+    {
+        loader->start_plugin_frontends();
+        stopped = true;
+    });
+
+    std::this_thread::sleep_for(300ms);
+    const int before_restart = connections.load();
+    start_web_helper();
+    std::this_thread::sleep_for(300ms);
+    const int after_restart = connections.load();
+
+    millennium_lifecycle::get().terminate.notify();
+    std::this_thread::sleep_for(1s);
+    if (!stopped) {
+        std::cerr << "FAIL [new-pipe]: Loader kept waiting for a new pipe after terminate" << std::endl;
+        std::_Exit(1);
+    }
+    frontends.join();
+    loader->shutdown();
+
+    require(before_restart == 1, "Loader reconnected to the old pipe");
+    require(after_restart == 2, "Loader did not reconnect to the new pipe");
+#endif
+}
 } // namespace
 
 int main(int argc, char** argv)
 {
     if (argc != 2) {
-        std::cerr << "usage: millennium_cdp_reconnect_test <reload|stale-script|lifecycle|exception-capture>\n";
+        std::cerr << "usage: millennium_cdp_reconnect_test <reload|stale-script|lifecycle|exception-capture|new-pipe>\n";
         return 2;
     }
 
     const std::string mode = argv[1];
     try {
+        if (mode == "new-pipe") {
+            run_new_pipe();
+            return 0;
+        }
+
         const auto res = run_two_connections();
 
         if (mode == "reload") {

@@ -35,6 +35,10 @@ catch_discover_tests(millennium_cpp_tests)
 add_subdirectory(cdp_shutdown)
 add_subdirectory(cdp_reconnect)
 
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_subdirectory(cdp_connector)
+endif()
+
 if(UNIX)
   add_subdirectory(posix_lifecycle)
   add_subdirectory(logger_concurrency)

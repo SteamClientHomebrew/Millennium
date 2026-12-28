@@ -41,4 +41,7 @@ class socket_utils
     };
 
     void connect_socket(std::shared_ptr<socket_t> socket_props);
+
+    /** generation of the CDP pipes connect_socket last used, valid once it has returned. unused on macOS. */
+    int pipe_generation = 0;
 };

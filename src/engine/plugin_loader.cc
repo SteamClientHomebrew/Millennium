@@ -77,7 +77,7 @@ template <typename Range> std::string join_strings(const Range& items, std::stri
 }
 } // namespace
 
-#ifdef __linux__
+#if defined(_WIN32) || defined(__linux__)
 #include <mutex>
 #include <condition_variable>
 extern std::mutex g_cdp_pipe_mutex;
@@ -566,15 +566,6 @@ void plugin_loader::start_plugin_frontends()
         return;
     }
 
-#ifdef __linux__
-    /** snapshot generation before connecting so we can detect a new pipe on reconnect. */
-    int generation_before_connect;
-    {
-        std::lock_guard<std::mutex> lock(g_cdp_pipe_mutex);
-        generation_before_connect = g_cdp_pipe_generation;
-    }
-#endif
-
     std::shared_ptr<socket_utils> helper = std::make_shared<socket_utils>();
     logger.log("Starting frontend socket...");
     std::shared_ptr<std::thread> socket_thread = this->connect_steam_socket(helper);
@@ -590,27 +581,22 @@ void plugin_loader::start_plugin_frontends()
 
     logger.warn("Unexpectedly Disconnected from Steam, attempting to reconnect...");
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
+    /** wait until Steam starts another web helper, which gets new pipes. */
+    const auto is_shutting_down = []
     {
-        auto start = std::chrono::steady_clock::now();
-        while (std::chrono::steady_clock::now() - start < std::chrono::seconds(10)) {
-            if (millennium_lifecycle::get().disconnect_frontend.load()) {
-                logger.log("Steam is shutting down, terminating frontend thread pool...");
-                return;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-    }
-#elif __linux__
+        auto& lifecycle = millennium_lifecycle::get();
+        return lifecycle.terminate.flag.load() || lifecycle.disconnect_frontend.load();
+    };
     {
         std::unique_lock<std::mutex> lock(g_cdp_pipe_mutex);
-        g_cdp_pipe_cv.wait(lock, [&generation_before_connect]
-        {
-            return g_cdp_pipe_generation > generation_before_connect || millennium_lifecycle::get().terminate.flag.load();
-        });
+        /** shutdown doesn't notify g_cdp_pipe_cv, so check for it on a timer. */
+        while (g_cdp_pipe_generation == helper->pipe_generation && !is_shutting_down()) {
+            g_cdp_pipe_cv.wait_for(lock, std::chrono::milliseconds(100));
+        }
     }
 
-    if (millennium_lifecycle::get().terminate.flag.load()) {
+    if (is_shutting_down()) {
         logger.log("Steam is shutting down, terminating frontend thread pool...");
         return;
     }
