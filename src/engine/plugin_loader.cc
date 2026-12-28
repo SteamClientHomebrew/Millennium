@@ -887,11 +887,10 @@ void plugin_loader::setup_child_request_handler()
             }
 
             if (http_method == "POST") {
+                /* always set the body, otherwise curl reads it from stdin */
                 curl_easy_setopt(curl, CURLOPT_POST, 1L);
-                if (!data.empty()) {
-                    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data.c_str());
-                    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(data.size()));
-                }
+                curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data.c_str());
+                curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(data.size()));
             } else if (http_method == "PUT" || http_method == "PATCH" || http_method == "DELETE" || http_method == "OPTIONS") {
                 curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, http_method.c_str());
                 if (!data.empty()) {
