@@ -35,7 +35,6 @@ readonly GITHUB_ACCOUNT="${MILLENNIUM_REPO:-SteamClientHomebrew/Millennium}"
 readonly RELEASES_URI="https://api.github.com/repos/${GITHUB_ACCOUNT}/releases"
 readonly DOWNLOAD_URI="https://github.com/${GITHUB_ACCOUNT}/releases/download"
 readonly NIGHTLY_URI="https://nightly.link/${GITHUB_ACCOUNT}/actions/runs"
-readonly INSTALL_DIR="/tmp/millennium"
 DRY_RUN=0
 RUN_ID=""
 BETA=0
@@ -139,12 +138,12 @@ fetch_artifact_from_run() {
         return 1
     fi
 
-    unzip -q "${zip_file}" -d "${dest_dir}"
+    unzip -q "${zip_file}" -d "${dest_dir}" || return 1
     rm -f "${zip_file}"
 
     # The macOS artifact wraps the release tarball, which keeps the executable bits.
     if is_macos; then
-        tar xzf "${dest_dir}/${artifact}.tar.gz" -C "${dest_dir}"
+        tar xzf "${dest_dir}/${artifact}.tar.gz" -C "${dest_dir}" || return 1
         rm -f "${dest_dir}/${artifact}".*
     fi
 }
@@ -171,7 +170,7 @@ download_package() {
 extract_package() {
     local tar_file="$1"
     local extract_dir="$2"
-    mkdir -p "${extract_dir}"
+    mkdir -p "${extract_dir}" || return 1
     tar xzf "${tar_file}" -C "${extract_dir}"
 }
 
@@ -268,12 +267,15 @@ main() {
     check_dependencies
     check_ssl_i386
 
-    install_dir="${INSTALL_DIR}"
-    [ "${DRY_RUN}" -eq 1 ] && install_dir="./dry-run"
+    if [ "${DRY_RUN}" -eq 1 ]; then
+        install_dir="./dry-run"
+        rm -rf "${install_dir}"
+        mkdir -p "${install_dir}" || exit 1
+    else
+        install_dir=$(mktemp -d) || exit 1
+    fi
+    trap 'rm -rf "${install_dir}"' EXIT
     extract_path="${install_dir}/files"
-
-    rm -rf "${install_dir}"
-    mkdir -p "${install_dir}"
 
     if [ -n "${RUN_ID}" ]; then
         log "\nInstalling from GitHub Actions run ${RUN_ID}\n"
@@ -315,7 +317,7 @@ main() {
             exit 1
         fi
         log "(3/4) Unpacking millennium-v${tag}-${target}.tar.gz..."
-        extract_package "${tar_file}" "${extract_path}"
+        extract_package "${tar_file}" "${extract_path}" || { log "Failed to unpack ${tar_file}" >&2; exit 1; }
         log "(4/4) Installing millennium..."
     fi
 
