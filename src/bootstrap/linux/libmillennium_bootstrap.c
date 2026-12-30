@@ -163,7 +163,10 @@ static void libmillennium_bootstrap_init(void)
     LOG_INFO("Setting up proxy hooks...");
     setup_hooks();
 
-    b_has_loaded_millennium = 1;
+    if (cmdline_has_arg("-child-update-ui") || cmdline_has_arg("-child-update-ui-socket")) {
+        LOG_INFO("Skipping Millennium setup for Steam update UI child process.");
+        return;
+    }
 
     LOG_INFO("Bootstrap library loaded successfully. Using Millennium library at: %s", k_millennium_path);
     if (!load_and_start_millennium()) {
@@ -171,6 +174,7 @@ static void libmillennium_bootstrap_init(void)
         return;
     }
 
+    b_has_loaded_millennium = 1;
     LOG_INFO("Started Millennium...");
 
     if (atexit(proxy_at_exit_handler) != 0) {
@@ -180,11 +184,10 @@ static void libmillennium_bootstrap_init(void)
 
 static void libmillennium_bootstrap_cleanup(void)
 {
-    LOG_INFO("Unloading Millennium library...");
-
     if (h_xtst) dlclose(h_xtst);
     if (!b_has_loaded_millennium) return;
 
+    LOG_INFO("Unloading Millennium library...");
     stop_and_unload_millennium();
 }
 #endif
