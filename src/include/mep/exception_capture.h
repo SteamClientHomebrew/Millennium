@@ -84,7 +84,9 @@ class exception_capture
     std::atomic<int> m_id_counter{ 0 };
 
     std::shared_ptr<plugin_manager> m_pm;
+    std::shared_ptr<cdp_client> m_cdp;
     std::atomic<bool> m_started{ false };
+    int m_cdp_listener_token{ -1 };
 };
 
 } // namespace mep

@@ -123,11 +123,13 @@ static std::string make_crash_js(const mep::crash_event& ev)
 
 void plugin_loader::devtools_connection_hdlr(std::shared_ptr<cdp_client> cdp)
 {
-#ifdef __APPLE__
     if (m_cdp) {
         // The connector has shut down the previous client. Finish its queued
-        // initialization work before replacing the members captured by it.
+        // initialization work and tear down connection-scoped handlers before
+        // replacing the members captured by them.
         m_thread_pool->shutdown();
+        world_mgr.reset();
+        m_ffi_binder.reset();
         m_thread_pool = std::make_unique<thread_pool>(2);
         // A pipe replacement means a new browser, not a Page.reload on the old
         // connection. Its documents have not received our startup script yet.
@@ -135,7 +137,6 @@ void plugin_loader::devtools_connection_hdlr(std::shared_ptr<cdp_client> cdp)
         document_script_id.clear();
         m_shared_js_target_id.clear();
     }
-#endif
     m_cdp = cdp;
     m_socket_con_time = std::chrono::system_clock::now();
 
@@ -149,12 +150,14 @@ void plugin_loader::devtools_connection_hdlr(std::shared_ptr<cdp_client> cdp)
     mep::console_capture::instance().start(m_cdp, m_plugin_manager);
     mep::exception_capture::instance().start(m_cdp, m_plugin_manager);
 
+    // Initialize ffi_binder before starting init_devtools so isolated-world
+    // registration never races with or targets a stale binder across reconnects.
+    m_ffi_binder = std::make_shared<ffi_binder>(m_cdp, m_plugin_manager, m_ipc_main);
+    m_ffi_binder->init();
+
     m_thread_pool->enqueue([this]()
     {
         logger.log("Starting webkit world manager...");
-
-        this->m_ffi_binder = std::make_shared<ffi_binder>(m_cdp, m_plugin_manager, m_ipc_main);
-        this->m_ffi_binder->init();
         this->world_mgr = std::make_unique<webkit_world_mgr>(m_cdp, m_plugin_manager, m_network_hook_ctl, m_plugin_webkit_store);
     });
 
