@@ -47,7 +47,6 @@
 #ifdef __linux__
 #include "shared.h"
 
-#include <fcntl.h>
 #include <libgen.h>
 
 #define MILLENNIUM_X64_LIBRARY_NAME "libmillennium_x64.so"
@@ -136,23 +135,6 @@ static const char* get_hhx64_path(void)
     snprintf(path, sizeof(path), "%s/%s", dir, MILLENNIUM_HHX64_LIBRARY_NAME);
     return path;
 #endif
-}
-
-static int cmdline_has_arg(const char* needle)
-{
-    char buffer[4096];
-    int fd = open("/proc/self/cmdline", O_RDONLY);
-    if (fd < 0) return 0;
-
-    ssize_t len = read(fd, buffer, sizeof(buffer) - 1);
-    close(fd);
-    if (len <= 0) return 0;
-
-    buffer[len] = '\0';
-    for (ssize_t offset = 0; offset < len; offset += (ssize_t)strlen(buffer + offset) + 1) {
-        if (strcmp(buffer + offset, needle) == 0) return 1;
-    }
-    return 0;
 }
 
 /** "steam" inside a steamrt64 directory, and not the -child-update-ui helper that reuses the same binary. */

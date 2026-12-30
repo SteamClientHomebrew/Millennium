@@ -60,6 +60,8 @@ if(MILLENNIUM_RUN_TESTS_ON_BUILD)
         else()
             list(APPEND _run_tests_deps millennium_pvs64_test_binary)
         endif()
+    elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        list(APPEND _run_tests_deps millennium_x86_test_proxy millennium_x86_test_client)
     endif()
 
     add_custom_target(run_all_tests ALL
