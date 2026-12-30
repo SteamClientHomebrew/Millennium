@@ -39,10 +39,12 @@ import { settingsClasses } from '../../utils/classes';
 import { showInstallThemeModal } from './ThemeInstallerModal';
 import { FaFolderOpen, FaPaintRoller, FaStore } from 'react-icons/fa';
 import { Utils } from '../../utils';
+import { ListSortOrder, loadSortOrder, saveSortOrder, SortOrderField, sortListItems } from '../../components/SortOrder';
 
 interface ThemeViewModalState {
 	themes?: ThemeItem[];
 	active?: string;
+	sortOrder: ListSortOrder;
 }
 
 export class ThemeViewModal extends Component<{}, ThemeViewModalState> {
@@ -52,6 +54,7 @@ export class ThemeViewModal extends Component<{}, ThemeViewModalState> {
 		this.state = {
 			themes: undefined,
 			active: undefined,
+			sortOrder: loadSortOrder('themes'),
 		};
 	}
 
@@ -80,10 +83,15 @@ export class ThemeViewModal extends Component<{}, ThemeViewModalState> {
 		return theme?.data?.name === active || theme?.native === active;
 	};
 
-	RenderThemeItem = (theme: ThemeItem, index: number) => {
+	SetSortOrder = (sortOrder: ListSortOrder) => {
+		saveSortOrder('themes', sortOrder);
+		this.setState({ sortOrder });
+	};
+
+	RenderThemeItem = (theme: ThemeItem) => {
 		return (
 			<ThemeItemComponent
-				key={index}
+				key={theme.native}
 				theme={theme}
 				activeTheme={this.state.active}
 				onChangeTheme={this.ChangeActiveTheme}
@@ -140,7 +148,8 @@ export class ThemeViewModal extends Component<{}, ThemeViewModalState> {
 			);
 		}
 
-		const { themes } = this.state;
+		/** the active theme counts as the enabled one */
+		const themes = sortListItems(this.state.themes, this.state.sortOrder, (theme) => theme?.data?.name ?? theme?.native ?? '', this.IsActiveTheme);
 		return (
 			<>
 				<DialogControlsSection className="MillenniumButtonsSection">
@@ -153,7 +162,8 @@ export class ThemeViewModal extends Component<{}, ThemeViewModalState> {
 						{locale.optionBrowseLocalFiles}
 					</DialogButton>
 				</DialogControlsSection>
-				{themes?.map((theme, i) => this.RenderThemeItem(theme, i))}
+				<SortOrderField order={this.state.sortOrder} onChange={this.SetSortOrder} />
+				{themes.map((theme) => this.RenderThemeItem(theme))}
 			</>
 		);
 	}
