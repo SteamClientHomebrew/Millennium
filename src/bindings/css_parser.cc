@@ -30,10 +30,63 @@
 
 #include "head/css_parser.h"
 
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <format>
 #include <regex>
 #include <sstream>
+#include <vector>
+
+namespace
+{
+/** `#rrggbb` or `#rrggbbaa`, with or without the `#` */
+bool is_hex_color(const std::string& color)
+{
+    const std::string hex = color.starts_with('#') ? color.substr(1) : color;
+    return (hex.size() == 6 || hex.size() == 8) && std::ranges::all_of(hex, [](unsigned char c) { return std::isxdigit(c) != 0; });
+}
+
+/** a plain number from 0 to max, nothing else */
+std::optional<double> parse_channel(const std::string& text, double max)
+{
+    const std::string token = head::css_parser::trim(text);
+    if (token.empty() || token.find_first_not_of("0123456789.") != std::string::npos) return std::nullopt;
+
+    char* end = nullptr;
+    const double value = std::strtod(token.c_str(), &end);
+    if (*end != '\0' || value > max) return std::nullopt;
+    return value;
+}
+
+/** a line that is one whole `name: value;` declaration. no regex: libstdc++ recurses for each character of the value */
+std::optional<std::pair<std::string, std::string>> parse_declaration(const std::string& line)
+{
+    const size_t name_end = line.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-");
+    if (name_end == std::string::npos || name_end == 0) return std::nullopt;
+
+    const size_t colon = line.find_first_not_of(" \t\n\v\f\r", name_end);
+    if (colon == std::string::npos || line[colon] != ':') return std::nullopt;
+
+    const size_t end = line.find(';', colon);
+    if (end != line.size() - 1 || end == colon + 1) return std::nullopt;
+
+    return std::pair{ line.substr(0, name_end), head::css_parser::trim(line.substr(colon + 1, end - colon - 1)) };
+}
+
+/** the text after `tag` in a comment, up to the next `*` */
+std::string read_annotation(const std::string& comment, const std::string& tag)
+{
+    for (size_t at = comment.find(tag); at != std::string::npos; at = comment.find(tag, at + 1)) {
+        const size_t start = at + tag.size();
+        if (start + 1 >= comment.size() || !std::isspace(static_cast<unsigned char>(comment[start])) || comment[start + 1] == '*') continue;
+        return head::css_parser::trim(comment.substr(start, comment.find('*', start) - start));
+    }
+    return "";
+}
+} // namespace
 
 std::string head::css_parser::trim(const std::string& str)
 {
@@ -46,7 +99,7 @@ std::string head::css_parser::trim(const std::string& str)
 
 std::optional<std::string> head::css_parser::convert_from_hex(const std::string& color, color_type type)
 {
-    if (type == color_type::Unknown) {
+    if (type == color_type::Unknown || !is_hex_color(color)) {
         return std::nullopt;
     }
 
@@ -82,7 +135,7 @@ std::optional<std::string> head::css_parser::convert_from_hex(const std::string&
 std::optional<std::string> head::css_parser::convert_to_hex(const std::string& color, color_type type)
 {
     if (type == color_type::Hex) {
-        return color;
+        return is_hex_color(color) ? std::optional(color) : std::nullopt;
     }
 
     std::string valueString = color;
@@ -92,23 +145,26 @@ std::optional<std::string> head::css_parser::convert_to_hex(const std::string& c
         valueString = color.substr(start, end - start);
     }
 
+    const bool has_alpha = type == color_type::RawRGBA || type == color_type::RGBA;
+
     std::vector<int> values;
     std::istringstream ss(valueString);
     std::string token;
     while (std::getline(ss, token, ',')) {
-        values.push_back(std::stoi(token));
+        const bool is_alpha = has_alpha && values.size() == 3;
+        const auto value = parse_channel(token, is_alpha ? 1.0 : 255.0);
+        if (!value) return std::nullopt;
+        values.push_back(static_cast<int>(is_alpha ? std::lround(*value * 255.0) : *value));
     }
 
-    if (type == color_type::RawRGB || type == color_type::RGB) {
-        return std::format("#{:02x}{:02x}{:02x}", static_cast<int>(values[0]), static_cast<int>(values[1]), static_cast<int>(values[2]));
+    if (values.size() < (has_alpha ? 4u : 3u)) {
+        return std::nullopt;
     }
 
-    if (type == color_type::RawRGBA || type == color_type::RGBA) {
-        const int alpha = static_cast<int>(values[3] * 255.0);
-        return std::format("#{:02x}{:02x}{:02x}{:02x}", static_cast<int>(values[0]), static_cast<int>(values[1]), static_cast<int>(values[2]), alpha);
+    if (has_alpha) {
+        return std::format("#{:02x}{:02x}{:02x}{:02x}", values[0], values[1], values[2], values[3]);
     }
-
-    return std::nullopt;
+    return std::format("#{:02x}{:02x}{:02x}", values[0], values[1], values[2]);
 }
 
 std::string head::css_parser::expand_shorthand_hex(const std::string& shortHex)
@@ -151,18 +207,20 @@ json head::css_parser::generate_color_metadata(const std::map<std::string, std::
         color_type type = parse_color(expanded);
         if (type == color_type::Unknown) continue;
 
+        const auto hex = convert_to_hex(expanded, type);
+        /** a value with commas can also be a font list or a shadow */
+        if (!hex) continue;
+
         auto it = propertyMap.find(prop);
         nlohmann::json name = (it != propertyMap.end() && !it->second.first.empty()) ? nlohmann::json(it->second.first) : nlohmann::json(nullptr);
         nlohmann::json description = (it != propertyMap.end() && !it->second.second.empty()) ? nlohmann::json(it->second.second) : nlohmann::json(nullptr);
-
-        auto hex = convert_to_hex(expanded, type).value_or("");
 
         result.push_back({
             { "color",        prop                   },
             { "name",         name                   },
             { "description",  description            },
             { "type",         static_cast<int>(type) },
-            { "defaultColor", hex                    }
+            { "defaultColor", *hex                   }
         });
     }
 
@@ -170,10 +228,15 @@ json head::css_parser::generate_color_metadata(const std::map<std::string, std::
 }
 std::string head::css_parser::extract_root_block(const std::string& fileContent)
 {
-    std::regex rootRegex(R"(:root\s*\{([\s\S]*)\})", std::regex::ECMAScript);
+    /** no regex for the block itself: libstdc++ recurses for each character, which overflows the stack on large files */
+    static const std::regex rootRegex(R"(:root\s*\{)");
     std::smatch match;
-    if (std::regex_search(fileContent, match, rootRegex)) return match[1].str();
-    return "";
+    if (!std::regex_search(fileContent, match, rootRegex)) return "";
+
+    const size_t start = match.position(0) + match.length(0);
+    const size_t end = fileContent.rfind('}');
+    if (end == std::string::npos || end < start) return "";
+    return fileContent.substr(start, end - start);
 }
 
 void head::css_parser::parse_properties(const std::string& block, std::map<std::string, std::string>& properties,
@@ -199,20 +262,14 @@ void head::css_parser::parse_properties(const std::string& block, std::map<std::
             continue;
         }
 
-        std::regex propRegex(R"(([\w-]+)\s*:\s*([^;]+);)");
-        std::smatch match;
-        if (std::regex_match(line, match, propRegex)) {
-            std::string propName = match[1].str();
-            std::string propValue = trim(match[2].str());
+        if (const auto declaration = parse_declaration(line)) {
+            const auto& [propName, propValue] = *declaration;
             properties[propName] = propValue;
 
             std::string name, description;
             if (!lastComment.empty()) {
-                std::regex nameRegex(R"(@name\s+([^\*]+))");
-                std::regex descRegex(R"(@description\s+([^\*]+))");
-                std::smatch nameMatch, descMatch;
-                if (std::regex_search(lastComment, nameMatch, nameRegex)) name = trim(nameMatch[1].str());
-                if (std::regex_search(lastComment, descMatch, descRegex)) description = trim(descMatch[1].str());
+                name = read_annotation(lastComment, "@name");
+                description = read_annotation(lastComment, "@description");
                 lastComment.clear();
             }
 
@@ -221,7 +278,7 @@ void head::css_parser::parse_properties(const std::string& block, std::map<std::
     }
 }
 
-nlohmann::json head::css_parser::parse_root_colors(const std::string& filePath)
+nlohmann::json head::css_parser::parse_root_colors(const std::filesystem::path& filePath)
 {
     std::ifstream file(filePath);
     if (!file.is_open()) return nlohmann::json::array();

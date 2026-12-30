@@ -77,7 +77,7 @@ template <typename Range> std::string join_strings(const Range& items, std::stri
 }
 } // namespace
 
-#ifdef __linux__
+#if defined(_WIN32) || defined(__linux__)
 #include <mutex>
 #include <condition_variable>
 extern std::mutex g_cdp_pipe_mutex;
@@ -123,11 +123,13 @@ static std::string make_crash_js(const mep::crash_event& ev)
 
 void plugin_loader::devtools_connection_hdlr(std::shared_ptr<cdp_client> cdp)
 {
-#ifdef __APPLE__
     if (m_cdp) {
         // The connector has shut down the previous client. Finish its queued
-        // initialization work before replacing the members captured by it.
+        // initialization work and tear down connection-scoped handlers before
+        // replacing the members captured by them.
         m_thread_pool->shutdown();
+        world_mgr.reset();
+        m_ffi_binder.reset();
         m_thread_pool = std::make_unique<thread_pool>(2);
         // A pipe replacement means a new browser, not a Page.reload on the old
         // connection. Its documents have not received our startup script yet.
@@ -135,7 +137,6 @@ void plugin_loader::devtools_connection_hdlr(std::shared_ptr<cdp_client> cdp)
         document_script_id.clear();
         m_shared_js_target_id.clear();
     }
-#endif
     m_cdp = cdp;
     m_socket_con_time = std::chrono::system_clock::now();
 
@@ -149,12 +150,16 @@ void plugin_loader::devtools_connection_hdlr(std::shared_ptr<cdp_client> cdp)
     mep::console_capture::instance().start(m_cdp, m_plugin_manager);
     mep::exception_capture::instance().start(m_cdp, m_plugin_manager);
 
+    // Initialize ffi_binder before starting init_devtools so isolated-world
+    // registration never races with or targets a stale binder across reconnects.
+    m_ffi_binder = std::make_shared<ffi_binder>(m_cdp, m_plugin_manager, m_ipc_main);
+    m_ffi_binder->init();
+
     m_thread_pool->enqueue([this]()
     {
         logger.log("Starting webkit world manager...");
-
-        this->m_ffi_binder = std::make_shared<ffi_binder>(m_cdp, m_plugin_manager, m_ipc_main);
-        this->m_ffi_binder->init();
+        /** the world manager attaches to open pages right away and reads the store only once per page */
+        this->setup_webkit_shims();
         this->world_mgr = std::make_unique<webkit_world_mgr>(m_cdp, m_plugin_manager, m_network_hook_ctl, m_plugin_webkit_store);
     });
 
@@ -319,7 +324,7 @@ void plugin_loader::register_packed_plugin_resources(const std::vector<plugin_ma
 void plugin_loader::setup_webkit_shims()
 {
     logger.log("Injecting webkit shims...");
-    m_plugin_webkit_store->clear();
+    std::vector<plugin_webkit_store::item> items;
 
     const auto plugins = this->m_plugin_manager->get_all_plugins();
 
@@ -329,16 +334,18 @@ void plugin_loader::setup_webkit_shims()
         if (plugin.format == plugin_manager::plugin_format::star) {
             if (plugin.has_webkit_js) {
                 const auto vpath = std::filesystem::path("/star") / plugin.plugin_name / "webkit.js";
-                m_plugin_webkit_store->add({ plugin.plugin_name, vpath, plugin_manager::plugin_format::star });
+                items.push_back({ plugin.plugin_name, vpath, plugin_manager::plugin_format::star });
             }
             continue;
         }
 
         const auto abs_path = std::filesystem::path(platform::environment::get("MILLENNIUM__PLUGINS_PATH")) / plugin.plugin_webkit_path;
         if (std::filesystem::exists(abs_path)) {
-            m_plugin_webkit_store->add({ plugin.plugin_name, abs_path, plugin_manager::plugin_format::loose_files });
+            items.push_back({ plugin.plugin_name, abs_path, plugin_manager::plugin_format::loose_files });
         }
     }
+
+    m_plugin_webkit_store->replace_all(std::move(items));
 }
 
 std::string plugin_loader::cdp_generate_bootstrap_module(const std::vector<std::string>& modules)
@@ -563,15 +570,6 @@ void plugin_loader::start_plugin_frontends()
         return;
     }
 
-#ifdef __linux__
-    /** snapshot generation before connecting so we can detect a new pipe on reconnect. */
-    int generation_before_connect;
-    {
-        std::lock_guard<std::mutex> lock(g_cdp_pipe_mutex);
-        generation_before_connect = g_cdp_pipe_generation;
-    }
-#endif
-
     std::shared_ptr<socket_utils> helper = std::make_shared<socket_utils>();
     logger.log("Starting frontend socket...");
     std::shared_ptr<std::thread> socket_thread = this->connect_steam_socket(helper);
@@ -587,27 +585,22 @@ void plugin_loader::start_plugin_frontends()
 
     logger.warn("Unexpectedly Disconnected from Steam, attempting to reconnect...");
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
+    /** wait until Steam starts another web helper, which gets new pipes. */
+    const auto is_shutting_down = []
     {
-        auto start = std::chrono::steady_clock::now();
-        while (std::chrono::steady_clock::now() - start < std::chrono::seconds(10)) {
-            if (millennium_lifecycle::get().disconnect_frontend.load()) {
-                logger.log("Steam is shutting down, terminating frontend thread pool...");
-                return;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(10));
-        }
-    }
-#elif __linux__
+        auto& lifecycle = millennium_lifecycle::get();
+        return lifecycle.terminate.flag.load() || lifecycle.disconnect_frontend.load();
+    };
     {
         std::unique_lock<std::mutex> lock(g_cdp_pipe_mutex);
-        g_cdp_pipe_cv.wait(lock, [&generation_before_connect]
-        {
-            return g_cdp_pipe_generation > generation_before_connect || millennium_lifecycle::get().terminate.flag.load();
-        });
+        /** shutdown doesn't notify g_cdp_pipe_cv, so check for it on a timer. */
+        while (g_cdp_pipe_generation == helper->pipe_generation && !is_shutting_down()) {
+            g_cdp_pipe_cv.wait_for(lock, std::chrono::milliseconds(100));
+        }
     }
 
-    if (millennium_lifecycle::get().terminate.flag.load()) {
+    if (is_shutting_down()) {
         logger.log("Steam is shutting down, terminating frontend thread pool...");
         return;
     }
@@ -831,8 +824,6 @@ void plugin_loader::setup_child_request_handler()
                 };
             }
 
-            static constexpr size_t MAX_RESPONSE_BODY = 64u * 1024u * 1024u; /* 64 MB */
-
             struct body_ctx
             {
                 std::string data;
@@ -845,7 +836,7 @@ void plugin_loader::setup_child_request_handler()
             {
                 auto* ctx = static_cast<body_ctx*>(ud);
                 size_t bytes = size * nmemb;
-                if (ctx->data.size() + bytes > MAX_RESPONSE_BODY) {
+                if (ctx->data.size() + bytes > plugin_ipc::MAX_HTTP_BODY_SIZE) {
                     ctx->exceeded = true;
                     return 0; /* abort transfer */
                 }
@@ -898,11 +889,10 @@ void plugin_loader::setup_child_request_handler()
             }
 
             if (http_method == "POST") {
+                /* always set the body, otherwise curl reads it from stdin */
                 curl_easy_setopt(curl, CURLOPT_POST, 1L);
-                if (!data.empty()) {
-                    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data.c_str());
-                    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(data.size()));
-                }
+                curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data.c_str());
+                curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(data.size()));
             } else if (http_method == "PUT" || http_method == "PATCH" || http_method == "DELETE" || http_method == "OPTIONS") {
                 curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, http_method.c_str());
                 if (!data.empty()) {

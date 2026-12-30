@@ -44,12 +44,18 @@ exception_capture& exception_capture::instance()
 
 void exception_capture::start(std::shared_ptr<cdp_client> cdp, std::shared_ptr<plugin_manager> pm)
 {
-    if (m_started.exchange(true)) return;
+    if (m_cdp_listener_token >= 0 && m_cdp) {
+        m_cdp->off(m_cdp_listener_token);
+        m_cdp_listener_token = -1;
+    }
+
     m_pm = std::move(pm);
-    cdp->on("Runtime.exceptionThrown", [this](const nlohmann::json& params)
+    m_cdp = cdp;
+    m_cdp_listener_token = cdp->on("Runtime.exceptionThrown", [this](const nlohmann::json& params)
     {
         on_exception_event(params);
     });
+    m_started.store(true);
 }
 
 void exception_capture::on_exception_event(const nlohmann::json& params)

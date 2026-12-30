@@ -31,10 +31,12 @@
 #include "millennium/child_process.h"
 #include "millennium/logger.h"
 #include "millennium/plugin_ipc.h"
+#include "millennium/win32_text.h"
 #include "mep/crash_event_bus.h"
 
 #include <cerrno>
 #include <cstring>
+#include <filesystem>
 #include <future>
 #include <stdexcept>
 
@@ -42,9 +44,7 @@
 #include <winsock2.h>
 #include <afunix.h>
 #include <windows.h>
-#include <io.h>
 #include "millennium/cmdline_api.h"
-#define unlink _unlink
 #else
 #include <fcntl.h>
 #include <signal.h>
@@ -114,6 +114,15 @@ static PluginProcess::process_metrics read_proc_metrics(HANDLE hProcess)
 }
 #endif
 
+static void remove_socket_file(const std::string& socket_path)
+{
+#ifdef _WIN32
+    ::DeleteFileW(win32_text::utf8_to_wide(socket_path).c_str());
+#else
+    ::unlink(socket_path.c_str());
+#endif
+}
+
 PluginProcess::PluginProcess(const std::string& plugin_name, const std::string& socket_path, plugin_ipc::socket_fd client_fd, pid_type pid, request_handler handler)
     : m_plugin_name(plugin_name), m_socket_path(socket_path), m_client_fd(client_fd), m_pid(pid), m_request_handler(std::move(handler))
 {
@@ -139,7 +148,7 @@ PluginProcess::~PluginProcess()
     }
 
     /* clean up the socket file so we don't leak temp entries */
-    ::unlink(m_socket_path.c_str());
+    remove_socket_file(m_socket_path);
 
     /* make sure the child is actually gone */
 #ifdef _WIN32
@@ -542,7 +551,7 @@ std::unique_ptr<PluginProcess> spawn_plugin_process(const std::string& plugin_na
                                                     PluginProcess::request_handler handler)
 {
     /* set up a listening socket for the child to connect back to */
-    ::unlink(socket_path.c_str());
+    remove_socket_file(socket_path);
 
 #ifdef _WIN32
     plugin_ipc::socket_fd server_fd = static_cast<plugin_ipc::socket_fd>(::socket(AF_UNIX, SOCK_STREAM, 0));
@@ -597,17 +606,18 @@ std::unique_ptr<PluginProcess> spawn_plugin_process(const std::string& plugin_na
             LOG_ERROR("[spawn] CreateJobObjectW failed for plugin '{}' (error: {})", plugin_name, GetLastError());
         }
 
-        std::string cmd = "\"" + exe_path + "\" \"" + socket_path + "\"";
+        /* exe_path is in the ANSI code page like every other path.string(), socket_path is UTF-8 */
+        std::wstring cmd = L"\"" + std::filesystem::path(exe_path).wstring() + L"\" \"" + win32_text::utf8_to_wide(socket_path) + L"\"";
 
-        STARTUPINFOA si{};
+        STARTUPINFOW si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
 
         DWORD creation_flags = CREATE_SUSPENDED;
         if (!CommandLineArguments::has_argument("-dev")) creation_flags |= CREATE_NO_WINDOW;
 
-        if (!CreateProcessA(nullptr, const_cast<char*>(cmd.c_str()), nullptr, nullptr, FALSE, creation_flags, nullptr, nullptr, &si, &pi)) {
-            LOG_ERROR("[spawn] CreateProcess failed for plugin '{}' (error: {}, cmd: {})", plugin_name, GetLastError(), cmd);
+        if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, creation_flags, nullptr, nullptr, &si, &pi)) {
+            LOG_ERROR("[spawn] CreateProcess failed for plugin '{}' (error: {}, cmd: {})", plugin_name, GetLastError(), win32_text::wide_to_utf8(cmd));
             plugin_ipc::close_fd(server_fd);
             if (hJob != INVALID_HANDLE_VALUE) CloseHandle(hJob);
             return nullptr;

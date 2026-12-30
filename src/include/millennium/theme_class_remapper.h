@@ -56,8 +56,8 @@ class theme_class_remapper
     mutable std::unordered_set<std::string> m_live;
 
     void initialise() const;
-    std::string expand_name(const std::string& token) const;
-    std::string expand_multi(const std::string& token) const;
-    std::string rewrite_selector(std::string_view selector, stats& counters) const;
+    std::vector<std::string> expand_name(const std::string& token) const;
+    std::vector<std::string> expand_multi(const std::string& token) const;
+    std::string rewrite_selector(std::string_view selector, bool has_nested_rules, stats& counters) const;
     std::string rewrite_animation_names(std::string_view text, stats& counters) const;
 };

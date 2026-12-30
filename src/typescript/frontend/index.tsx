@@ -30,6 +30,7 @@
 
 import React from 'react';
 import { EUIMode, Millennium, pluginSelf, routerHook } from '@steambrew/sdk';
+import { HookMissingNotice, HookMissingPage, isHookMissing } from './components/HookMissing';
 import { WelcomeModalComponent } from './components/WelcomeModal';
 import { onWindowCreatedCallback, patchMissedDocuments, signalConfigReady } from './patcher';
 import { RegisterRootMenuWrapper } from './utils/root-menu';
@@ -176,10 +177,16 @@ const GlobalMillenniumQuickCssEditor: React.FC = () => {
 export default async function PluginMain() {
 	RegisterRootMenuWrapper();
 	Millennium.AddWindowCreateHook?.(onWindowCreatedCallback);
-	routerHook.addRoute('/millennium/settings', MillenniumSettings, { exact: false });
+
+	const hookMissing = isHookMissing();
+	if (hookMissing) {
+		Logger.Error("The web helper hook isn't loaded, showing a notice instead of the settings and the sidebar.");
+	}
+
+	routerHook.addRoute('/millennium/settings', hookMissing ? HookMissingPage : MillenniumSettings, { exact: false });
 
 	// add global component hooks
-	routerHook.addGlobalComponent('MillenniumDesktopUI', GlobalMillenniumDesktopUI, EUIMode.Desktop);
+	routerHook.addGlobalComponent('MillenniumDesktopUI', hookMissing ? HookMissingNotice : GlobalMillenniumDesktopUI, EUIMode.Desktop);
 	routerHook.addGlobalComponent('MillenniumWelcomeModal', WelcomeModalComponent, EUIMode.Desktop);
 	routerHook.addGlobalComponent('MillenniumQuickCssEditor', GlobalMillenniumQuickCssEditor, EUIMode.Desktop);
 

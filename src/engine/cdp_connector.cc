@@ -31,6 +31,23 @@
 #include "millennium/cdp_connector.h"
 #include "millennium/logger.h"
 
+#if defined(_WIN32) || defined(__linux__)
+#include <atomic>
+#include <mutex>
+#include "millennium/millennium_lifecycle.h"
+
+/** wake the terminate watcher. the flag must change under the gate's mutex, or the watcher can miss the wakeup. */
+static void notify_connection_closed(std::atomic<bool>& connection_closed)
+{
+    auto& terminate = millennium_lifecycle::get().terminate;
+    {
+        std::lock_guard<std::mutex> lk(terminate.mtx);
+        connection_closed.store(true);
+    }
+    terminate.cv.notify_all();
+}
+#endif
+
 #ifdef _WIN32
 #include <windows.h>
 #include <mutex>
@@ -44,6 +61,7 @@ extern HANDLE g_cdp_pipe_write;
 extern std::mutex g_cdp_pipe_mutex;
 extern std::condition_variable g_cdp_pipe_cv;
 extern std::atomic<bool> g_cdp_pipes_ready;
+extern int g_cdp_pipe_generation;
 
 static bool pipe_send(HANDLE hWrite, const std::string& payload)
 {
@@ -118,6 +136,7 @@ void socket_utils::connect_socket(std::shared_ptr<socket_utils::socket_t> socket
         });
         hRead = g_cdp_pipe_read;
         hWrite = g_cdp_pipe_write;
+        pipe_generation = g_cdp_pipe_generation;
     }
 
     if (hRead == INVALID_HANDLE_VALUE || hWrite == INVALID_HANDLE_VALUE) {
@@ -154,9 +173,22 @@ void socket_utils::connect_socket(std::shared_ptr<socket_utils::socket_t> socket
     }
 
     HANDLE read_thread_handle = read_thread.native_handle();
-    std::thread terminate_watcher([cdp, read_thread_handle]()
+    auto connection_closed = std::make_shared<std::atomic<bool>>(false);
+
+    std::thread terminate_watcher([cdp, read_thread_handle, connection_closed]()
     {
-        millennium_lifecycle::get().terminate.wait();
+        auto& terminate = millennium_lifecycle::get().terminate;
+        {
+            std::unique_lock<std::mutex> lk(terminate.mtx);
+            terminate.cv.wait(lk, [&]
+            {
+                return terminate.flag.load() || connection_closed->load();
+            });
+        }
+
+        /** the read thread has already been joined, its handle is no longer valid. */
+        if (connection_closed->load()) return;
+
         CancelSynchronousIo(read_thread_handle);
         cdp->shutdown();
     });
@@ -166,6 +198,7 @@ void socket_utils::connect_socket(std::shared_ptr<socket_utils::socket_t> socket
     }
 
     cdp->shutdown();
+    notify_connection_closed(*connection_closed);
 
     if (terminate_watcher.joinable()) {
         terminate_watcher.join();
@@ -190,6 +223,7 @@ extern int g_cdp_pipe_change_efd;
 extern std::mutex g_cdp_pipe_mutex;
 extern std::condition_variable g_cdp_pipe_cv;
 extern std::atomic<bool> g_cdp_pipes_ready;
+extern int g_cdp_pipe_generation;
 
 static bool pipe_send(int fd, const std::string& payload)
 {
@@ -285,6 +319,7 @@ void socket_utils::connect_socket(std::shared_ptr<socket_utils::socket_t> socket
         {
             return g_cdp_pipes_ready.load();
         });
+        pipe_generation = g_cdp_pipe_generation;
     }
 
     if (g_cdp_pipe_read_fd < 0 || g_cdp_pipe_write_fd < 0) {
@@ -353,8 +388,7 @@ void socket_utils::connect_socket(std::shared_ptr<socket_utils::socket_t> socket
 
     cdp->shutdown();
 
-    connection_closed->store(true);
-    millennium_lifecycle::get().terminate.cv.notify_all();
+    notify_connection_closed(*connection_closed);
 
     if (terminate_watcher.joinable()) {
         terminate_watcher.join();

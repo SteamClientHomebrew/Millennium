@@ -124,7 +124,7 @@ head::millennium_backend::millennium_backend(std::shared_ptr<network_hook_ctl> n
         register_function(Core_DoesThemeUseAccentColor),
         register_function(Core_GetThemeColorOptions, "theme_name"),
         register_function(Core_InstallTheme, "owner", "repo"),
-        register_function(Core_UninstallTheme, "owner", "repo"),
+        register_function(Core_UninstallTheme, "native"),
         register_function(Core_DownloadThemeUpdate, "native"),
         register_function(Core_IsThemeInstalled, "owner", "repo"),
         register_function(Core_GetThemeFromGitPair, "repo", "owner", "asString"),
@@ -436,7 +436,7 @@ builtin_payload head::millennium_backend::Core_InstallTheme(const builtin_payloa
 builtin_payload head::millennium_backend::Core_UninstallTheme(const builtin_payload& args)
 {
     if (auto theme_updater = m_updater->get_theme_updater().lock()) {
-        return theme_updater->uninstall_theme(m_theme_config, args["repo"], args["owner"]);
+        return theme_updater->uninstall_theme(m_theme_config, args["native"]);
     }
 
     LOG_ERROR("Failed to lock theme_updater, it likely shutdown.");
@@ -706,7 +706,13 @@ builtin_payload head::millennium_backend::Core_GetPluginBackendLogs(const builti
 /** Update Millennium API */
 builtin_payload head::millennium_backend::Core_UpdateMillennium(const builtin_payload& args)
 {
-    m_millennium_updater->update(args["downloadUrl"], args["downloadSize"], args["background"]);
+    const auto release = m_millennium_updater->has_any_updates()["platformRelease"];
+    if (!release.is_object() || !release.contains("browser_download_url")) {
+        LOG_ERROR("Core_UpdateMillennium called, but there is no release to install.");
+        return {};
+    }
+
+    m_millennium_updater->update(release["browser_download_url"].get<std::string>(), release.value("size", size_t{ 0 }), args["background"]);
     return {};
 }
 

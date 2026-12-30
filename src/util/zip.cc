@@ -38,6 +38,7 @@
 
 #include "millennium/zip.h"
 #include "millennium/logger.h"
+#include "millennium/vfs_access.h"
 
 #include <filesystem>
 #include <fstream>
@@ -45,6 +46,15 @@
 #include <string>
 #include <unordered_set>
 #include <vector>
+
+static bool is_entry_inside(const std::string& dest_dir, const char* filename)
+{
+    if (filename == nullptr || *filename == '\0') return false;
+    if (std::filesystem::path(filename).is_absolute() || std::filesystem::path(filename).has_root_name()) return false;
+
+    const auto root = std::filesystem::absolute(dest_dir);
+    return vfs_access::confine(root / filename, { root }).has_value();
+}
 
 bool Util::ExtractZipArchive(const std::string& zip_path, const std::string& dest_dir, ProgressCallback progress_cb)
 {
@@ -62,6 +72,13 @@ bool Util::ExtractZipArchive(const std::string& zip_path, const std::string& des
     int32_t file_count = 0;
     err = mz_zip_reader_goto_first_entry(zip_reader);
     while (err == MZ_OK) {
+        mz_zip_file* entry = nullptr;
+        if (mz_zip_reader_entry_get_info(zip_reader, &entry) != MZ_OK || !is_entry_inside(dest_dir, entry->filename)) {
+            LOG_ERROR("Refusing to extract '{}': it has an entry outside of the destination folder", zip_path);
+            mz_zip_reader_close(zip_reader);
+            mz_zip_reader_delete(&zip_reader);
+            return false;
+        }
         file_count++;
         err = mz_zip_reader_goto_next_entry(zip_reader);
     }
@@ -91,6 +108,8 @@ bool Util::ExtractZipArchive(const std::string& zip_path, const std::string& des
             if (created_dirs.insert(out_path).second) {
                 std::filesystem::create_directories(out_path);
             }
+        } else if (mz_zip_attrib_is_symlink(file_info->external_fa, file_info->version_madeby) == MZ_OK) {
+            logger.warn("Skipping symlink in archive: {}", out_path);
         } else {
             std::string parent_path = std::filesystem::path(out_path).parent_path().string();
             if (created_dirs.insert(parent_path).second) {
@@ -143,7 +162,7 @@ std::vector<std::string> Util::GetLockedFiles(const std::string& zip_path, const
         mz_zip_reader_entry_get_info(zip_reader, &file_info);
 
         /** Skip directories */
-        if (file_info->filename[strlen(file_info->filename) - 1] != '/') {
+        if (is_entry_inside(dest_dir, file_info->filename) && file_info->filename[strlen(file_info->filename) - 1] != '/') {
             out_path.clear();
             out_path += dest_dir;
             out_path += '/';

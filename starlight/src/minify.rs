@@ -56,7 +56,8 @@ pub fn minify_lua(src: &[u8]) -> Vec<u8> {
 
     let b = src.as_bytes();
     let len = b.len();
-    let mut out = String::with_capacity(len / 2);
+    // Bytes, not chars: `byte as char` would turn every byte of a multi-byte character into its own character.
+    let mut out: Vec<u8> = Vec::with_capacity(len / 2);
     let mut i = 0usize;
 
     while i < len {
@@ -100,19 +101,19 @@ pub fn minify_lua(src: &[u8]) -> Vec<u8> {
 
         if b[i] == b'"' || b[i] == b'\'' {
             let quote = b[i];
-            out.push(b[i] as char);
+            out.push(b[i]);
             i += 1;
             while i < len {
                 if b[i] == b'\\' {
-                    out.push('\\');
+                    out.push(b'\\');
                     i += 1;
                     if i < len {
-                        out.push(b[i] as char);
+                        out.push(b[i]);
                         i += 1;
                     }
                     continue;
                 }
-                out.push(b[i] as char);
+                out.push(b[i]);
                 let done = b[i] == quote;
                 i += 1;
                 if done {
@@ -130,7 +131,7 @@ pub fn minify_lua(src: &[u8]) -> Vec<u8> {
             }
             if j < len && b[j] == b'[' {
                 let level = j - eq_start;
-                out.push_str(&src[i..=j]);
+                out.extend_from_slice(&b[i..=j]);
                 i = j + 1;
                 'lstr: loop {
                     if i >= len {
@@ -144,24 +145,24 @@ pub fn minify_lua(src: &[u8]) -> Vec<u8> {
                             k += 1;
                         }
                         if k < len && b[k] == b']' && cl == level {
-                            out.push_str(&src[i..=k]);
+                            out.extend_from_slice(&b[i..=k]);
                             i = k + 1;
                             break 'lstr;
                         }
                     }
-                    out.push(b[i] as char);
+                    out.push(b[i]);
                     i += 1;
                 }
                 continue;
             }
         }
 
-        out.push(b[i] as char);
+        out.push(b[i]);
         i += 1;
     }
 
-    let mut result = String::with_capacity(out.len());
-    let ob = out.as_bytes();
+    let mut result: Vec<u8> = Vec::with_capacity(out.len());
+    let ob = &out;
     let olen = ob.len();
     let mut ip = 0usize;
     let mut at_line_start = true;
@@ -180,10 +181,10 @@ pub fn minify_lua(src: &[u8]) -> Vec<u8> {
             if j < olen && ob[j] == b'[' {
                 let level = j - eq_start;
                 if pending_space && line_has_content {
-                    result.push(' ');
+                    result.push(b' ');
                     pending_space = false;
                 }
-                result.push_str(&out[ip..=j]);
+                result.extend_from_slice(&ob[ip..=j]);
                 line_has_content = true;
                 at_line_start = false;
                 ip = j + 1;
@@ -199,12 +200,12 @@ pub fn minify_lua(src: &[u8]) -> Vec<u8> {
                             k += 1;
                         }
                         if k < olen && ob[k] == b']' && cl == level {
-                            result.push_str(&out[ip..=k]);
+                            result.extend_from_slice(&ob[ip..=k]);
                             ip = k + 1;
                             break 'lstr2;
                         }
                     }
-                    result.push(ob[ip] as char);
+                    result.push(ob[ip]);
                     ip += 1;
                 }
                 continue;
@@ -213,26 +214,26 @@ pub fn minify_lua(src: &[u8]) -> Vec<u8> {
 
         if c == b'"' || c == b'\'' {
             if pending_space && line_has_content {
-                result.push(' ');
+                result.push(b' ');
                 pending_space = false;
             }
             let quote = c;
-            result.push(c as char);
+            result.push(c);
             line_has_content = true;
             at_line_start = false;
             ip += 1;
             while ip < olen {
                 let qc = ob[ip];
                 if qc == b'\\' {
-                    result.push('\\');
+                    result.push(b'\\');
                     ip += 1;
                     if ip < olen {
-                        result.push(ob[ip] as char);
+                        result.push(ob[ip]);
                         ip += 1;
                     }
                     continue;
                 }
-                result.push(qc as char);
+                result.push(qc);
                 let done = qc == quote;
                 ip += 1;
                 if done {
@@ -244,7 +245,7 @@ pub fn minify_lua(src: &[u8]) -> Vec<u8> {
 
         if c == b'\n' {
             if line_has_content {
-                result.push('\n');
+                result.push(b'\n');
             }
             at_line_start = true;
             line_has_content = false;
@@ -265,13 +266,47 @@ pub fn minify_lua(src: &[u8]) -> Vec<u8> {
 
         at_line_start = false;
         if pending_space {
-            result.push(' ');
+            result.push(b' ');
             pending_space = false;
         }
-        result.push(c as char);
+        result.push(c);
         line_has_content = true;
         ip += 1;
     }
 
-    result.into_bytes()
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::minify_lua;
+
+    fn minified(src: &str) -> String {
+        String::from_utf8(minify_lua(src.as_bytes())).unwrap()
+    }
+
+    #[test]
+    fn keeps_non_ascii_text_in_strings() {
+        assert_eq!(
+            minified("local a = \"café 🎵\"\n"),
+            "local a = \"café 🎵\"\n"
+        );
+        assert_eq!(
+            minified("local a = 'Łódź \\' ő'\n"),
+            "local a = 'Łódź \\' ő'\n"
+        );
+        assert_eq!(minified("local a = [[日本語]]\n"), "local a = [[日本語]]\n");
+        assert_eq!(
+            minified("local a = [==[ é ]] ü ]==]\n"),
+            "local a = [==[ é ]] ü ]==]\n"
+        );
+    }
+
+    #[test]
+    fn removes_comments_and_extra_whitespace() {
+        assert_eq!(
+            minified("-- é\n--[[ ü\n ő ]]\n\n  local a  =  1 -- ű\n\treturn   a\n"),
+            "local a = 1\nreturn a\n"
+        );
+    }
 }

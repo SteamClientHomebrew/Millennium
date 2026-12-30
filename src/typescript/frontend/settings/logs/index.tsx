@@ -75,6 +75,11 @@ export function setLogViewerAutoSelect(...names: string[]) {
 	pendingAutoSelect = names.filter(Boolean);
 }
 
+/** Messages are base64 encoded UTF-8. atob alone gives one character per byte, which garbles everything outside ASCII. */
+function decodeLogMessage(message: string) {
+	return new TextDecoder().decode(Uint8Array.from(atob(message), (char) => char.charCodeAt(0)));
+}
+
 /** Display label only; `name` stays untouched because it is used to match logs coming from the backend. */
 function getLogDisplayName(name: string) {
 	switch (name) {
@@ -142,7 +147,7 @@ export class RenderLogViewer extends Component<{}, RenderLogViewerState> {
 		if (!selectedLog) return;
 
 		const logsToCopy = (searchQuery.length ? searchedLogs : selectedLog.logs)
-			.map((log) => (log.timestamp ? `${log.timestamp} ` : '') + (log.source ? `[${log.source}] ` : '') + atob(log.message))
+			.map((log) => (log.timestamp ? `${log.timestamp} ` : '') + (log.source ? `[${log.source}] ` : '') + decodeLogMessage(log.message))
 			.join('')
 			/** Strip all ANSI colors that were provided by Millennium */
 			.replace(/\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g, '');
@@ -165,7 +170,7 @@ export class RenderLogViewer extends Component<{}, RenderLogViewerState> {
 		if (!this.state.selectedLog) return;
 
 		const searchQuery = e.target.value;
-		const matchedLogs = this.state.selectedLog.logs.filter((log) => atob(log.message).toLowerCase().includes(searchQuery.toLowerCase()));
+		const matchedLogs = this.state.selectedLog.logs.filter((log) => decodeLogMessage(log.message).toLowerCase().includes(searchQuery.toLowerCase()));
 
 		this.setState({ searchQuery, searchedLogs: matchedLogs });
 	};
@@ -270,7 +275,7 @@ export class RenderLogViewer extends Component<{}, RenderLogViewerState> {
 
 				<pre className="MillenniumLogs_Text DialogInput DialogTextInputBase" style={{ fontSize: logFontSize + 'px' }}>
 					{(searchQuery?.length ? searchedLogs : selectedLog?.logs)?.map((log, index) => {
-						const decoded = atob(log?.message);
+						const decoded = decodeLogMessage(log.message);
 						const line = decoded.endsWith('\n') ? decoded.slice(0, -1) : decoded;
 						const color = log.level === LogLevel.ERROR ? '#ff4444' : log.level === LogLevel.WARNING ? '#ffc82c' : undefined;
 						return (

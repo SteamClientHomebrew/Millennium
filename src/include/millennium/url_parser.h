@@ -28,6 +28,7 @@
  * SOFTWARE.
  */
 
+#include <format>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -83,6 +84,16 @@ static const std::string decode_url(const std::string& url)
         }
     }
     return decoded;
+}
+
+inline std::string encode_query_value(const std::string& value)
+{
+    std::string encoded;
+    for (const unsigned char c : value) {
+        const bool unreserved = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~';
+        encoded += unreserved ? std::string(1, static_cast<char>(c)) : std::format("%{:02X}", c);
+    }
+    return encoded;
 }
 
 inline std::string get_url_from_path(const std::string baseAddress, const std::string path)

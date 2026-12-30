@@ -57,6 +57,13 @@ std::atomic<bool> g_cdp_pipes_ready{ false };
 int g_cdp_pipe_generation = 0;
 
 #ifdef _WIN32
+#include <algorithm>
+#include <cstring>
+#include <cwchar>
+#include <cwctype>
+#include <iterator>
+#include <optional>
+#include <sstream>
 #include <thread>
 HANDLE g_cdp_pipe_read = INVALID_HANDLE_VALUE;
 HANDLE g_cdp_pipe_write = INVALID_HANDLE_VALUE;
@@ -305,7 +312,7 @@ const char* Plat_HookedCreateSimpleProcess(const char* cmd, bool* matched = null
     cmd_line.ensure_param("--disable-blink-features", "AutomationControlled");
 
     if (is_developer_mode) {
-        cmd_line.ensure_param("--remote-allow-origins", "*");
+        cmd_line.ensure_param("--remote-allow-origins", "http://127.0.0.1:" DEFAULT_DEVTOOLS_PORT ",http://localhost:" DEFAULT_DEVTOOLS_PORT);
         cmd_line.ensure_param("--remote-debugging-address", "127.0.0.1");
         cmd_line.ensure_param("--remote-debugging-port", DEFAULT_DEVTOOLS_PORT);
     }
@@ -500,6 +507,126 @@ static std::wstring utf8_to_wide(const std::string& utf8)
     return out;
 }
 
+/**
+ * Windows applies these compatibility layers with AcGenral.dll, which loads version.dll from System32 before
+ * the web helper's own imports are resolved, so our version.dll next to the web helper is never loaded.
+ */
+static bool is_hook_blocking_layer(const std::wstring& layer)
+{
+    /** the first one is "Disable fullscreen optimizations" */
+    constexpr const wchar_t* blocking_layers[] = { L"DisableDXMaximizedWindowedMode", L"DXAllowModeChangeOnLaunchL", L"DXAllowModeChangeOnLaunchM",
+                                                   L"DXAllowModeChangeOnLaunchH" };
+
+    return std::any_of(std::begin(blocking_layers), std::end(blocking_layers), [&](const wchar_t* name) { return _wcsicmp(layer.c_str(), name) == 0; });
+}
+
+/**
+ * Layers can also be stored in the registry for the web helper itself. Windows adds those when the process
+ * starts, unless __COMPAT_LAYER begins with "!".
+ *
+ * Returns the stored layers that can be kept, or nothing if none of the stored ones block the hook.
+ */
+static std::optional<std::wstring> stored_layers_to_keep(const std::wstring& executable)
+{
+    bool blocked = false;
+    std::wstring kept;
+
+    for (HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
+        wchar_t value[1024];
+        DWORD size = sizeof(value);
+        if (RegGetValueW(root, L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers", executable.c_str(), RRF_RT_REG_SZ, nullptr, value, &size) !=
+            ERROR_SUCCESS)
+            continue;
+
+        std::wistringstream layers(value);
+        for (std::wstring layer; layers >> layer;) {
+            if (is_hook_blocking_layer(layer)) {
+                blocked = true;
+            } else if (std::iswalpha(layer.front())) { /** skips flags like "~", they aren't layers */
+                kept.append(L" ").append(layer);
+            }
+        }
+    }
+
+    if (!blocked) return std::nullopt;
+    return kept;
+}
+
+/**
+ * The web helper gets layers from two places: it inherits the ones set on steam.exe through __COMPAT_LAYER,
+ * and it can have its own in the registry.
+ *
+ * Returns a copy of the environment that starts it without the layers that block our hook, or nothing if
+ * there are none. Other layers are kept.
+ */
+static std::optional<std::wstring> environment_without_blocking_layers(const std::wstring& executable, LPVOID lpEnvironment, DWORD dwCreationFlags)
+{
+    constexpr std::wstring_view variable = L"__COMPAT_LAYER=";
+
+    std::wstring block;
+    const auto copy_block = [&block](const wchar_t* env)
+    {
+        const wchar_t* end = env;
+        while (*end) end += std::wcslen(end) + 1;
+        block.assign(env, end);
+    };
+
+    if (!lpEnvironment) {
+        LPWCH inherited = GetEnvironmentStringsW();
+        if (!inherited) return std::nullopt;
+        copy_block(inherited);
+        FreeEnvironmentStringsW(inherited);
+    } else if (dwCreationFlags & CREATE_UNICODE_ENVIRONMENT) {
+        copy_block(static_cast<const wchar_t*>(lpEnvironment));
+    } else {
+        const char* env = static_cast<const char*>(lpEnvironment);
+        const char* end = env;
+        while (*end) end += std::strlen(end) + 1;
+
+        const int size = static_cast<int>(end - env);
+        block.resize(static_cast<size_t>(size));
+        block.resize(static_cast<size_t>(MultiByteToWideChar(CP_ACP, 0, env, size, block.data(), size)));
+    }
+
+    std::wstring result;
+    std::wstring kept;
+    bool removed = false;
+
+    for (size_t pos = 0; pos < block.size();) {
+        const std::wstring entry = block.c_str() + pos;
+        pos += entry.size() + 1;
+
+        if (_wcsnicmp(entry.c_str(), variable.data(), variable.size()) != 0) {
+            result.append(entry).push_back(L'\0');
+            continue;
+        }
+
+        std::wistringstream layers(entry.substr(variable.size()));
+        for (std::wstring layer; layers >> layer;) {
+            if (is_hook_blocking_layer(layer)) {
+                removed = true;
+                continue;
+            }
+            if (!kept.empty()) kept += L' ';
+            kept += layer;
+        }
+    }
+
+    if (const auto stored = stored_layers_to_keep(executable); stored && !kept.starts_with(L'!')) {
+        if (!kept.empty()) kept.insert(0, L" ");
+        kept = L"!" + kept + *stored;
+        removed = true;
+    }
+
+    if (!removed) return std::nullopt;
+    if (!kept.empty()) result.append(variable).append(kept).push_back(L'\0');
+
+    /** an environment block ends with an empty string, and an empty block still needs two terminators */
+    if (result.empty()) result.push_back(L'\0');
+    result.push_back(L'\0');
+    return result;
+}
+
 BOOL WINAPI hooked_create_process_internal_w(HANDLE hUserToken, LPCWSTR lpApplicationName, LPWSTR lpCommandLine, LPSECURITY_ATTRIBUTES lpProcessAttributes,
                                              LPSECURITY_ATTRIBUTES lpThreadAttributes, BOOL bInheritHandles, DWORD dwCreationFlags, LPVOID lpEnvironment,
                                              LPCWSTR lpCurrentDirectory, LPSTARTUPINFOW lpStartupInfo, LPPROCESS_INFORMATION lpProcessInformation, PHANDLE hNewToken)
@@ -518,6 +645,13 @@ BOOL WINAPI hooked_create_process_internal_w(HANDLE hUserToken, LPCWSTR lpApplic
             LPWSTR effective_cmd_line = rewritten_cmd_line.data();
 
             logger.log("CreateProcessInternalW hook fired for steamwebhelper (bInheritHandles: {} -> TRUE, dwCreationFlags: 0x{:X})", bInheritHandles, dwCreationFlags);
+
+            auto environment = environment_without_blocking_layers(utf8_to_wide(command(narrow_cmd.c_str()).exec), lpEnvironment, dwCreationFlags);
+            if (environment) {
+                logger.log("Starting steamwebhelper without the fullscreen compatibility layers, they would keep the webhelper hook from loading");
+                lpEnvironment = environment->data();
+                dwCreationFlags |= CREATE_UNICODE_ENVIRONMENT;
+            }
 
             std::vector<HANDLE> inherit_handles;
             if (g_cdp_child_read != INVALID_HANDLE_VALUE) inherit_handles.push_back(g_cdp_child_read);

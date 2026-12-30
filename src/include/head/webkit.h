@@ -32,6 +32,7 @@
 
 #include "millennium/http_hooks.h"
 #include <memory>
+#include <mutex>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
@@ -50,14 +51,18 @@ class theme_webkit_mgr
 
     theme_webkit_mgr(std::shared_ptr<plugin_manager> plugin_manager, std::shared_ptr<network_hook_ctl> network_hook_ctl);
 
-    void unregister_all();
-    void add_conditional_data(const nlohmann::json& data, const std::string& theme_name);
+    void unregister_plugin_hooks();
+    void set_theme_hooks(std::vector<network_hook_ctl::hook_t> hooks);
+    void add_conditional_data(const nlohmann::json& data, const std::string& theme_name, std::vector<network_hook_ctl::hook_t>& hooks);
     unsigned long long add_browser_hook(const std::string& path, const std::string& regex = ".*", network_hook_ctl::TagTypes type = network_hook_ctl::STYLESHEET);
     bool remove_browser_hook(unsigned long long hookId);
     std::vector<webkit_item> parse_conditional_data(const nlohmann::json& conditional_patches, const std::string& theme_name);
 
   private:
-    std::vector<int> m_registered_hooks;
+    /** guards both id lists */
+    std::mutex m_hooks_mutex;
+    std::vector<unsigned long long> m_theme_hooks;
+    std::vector<unsigned long long> m_plugin_hooks;
     std::shared_ptr<plugin_manager> m_plugin_manager;
     std::shared_ptr<network_hook_ctl> m_network_hook_ctl;
 };

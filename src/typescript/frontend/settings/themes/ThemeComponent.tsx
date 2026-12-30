@@ -29,7 +29,7 @@
  */
 
 import { ConfirmModal, DialogButton, Field, IconsModule, joinClassNames, Menu, MenuItem, pluginSelf, showContextMenu, showModal } from '@steambrew/sdk';
-import { Theme, ThemeItem } from '../../types';
+import { BackendOpResult, Theme, ThemeItem } from '../../types';
 import { DesktopTooltip, Separator } from '../../components/SteamComponents';
 import { Utils } from '../../utils';
 import { GetUnmetRequirements } from '../../utils/dependencies';
@@ -151,13 +151,19 @@ export class ThemeItemComponent extends Component<ThemeItemComponentProps, Theme
 		const shouldUninstall = await Utils.ShowMessageBox(formatString(locale.themeUninstallConfirm, theme.data.name ?? ''), locale.strHeadsUp);
 		if (!shouldUninstall) return;
 
-		backend.themes.uninstall(theme.data.github?.owner ?? '', theme.data.github?.repo_name ?? '').then(() => {
-			if (this.isActive) {
-				SteamClient.Browser.RestartJSContext();
-			} else {
-				fetchThemes();
-			}
-		});
+		const response = await backend.themes.uninstall(theme.native).catch((error): BackendOpResult => ({ success: false, message: error?.message }));
+		if (!response?.success) {
+			Utils.ShowMessageBox(formatString(locale.errorFailedToUninstallTheme, response?.message ?? locale.strUnknown), locale.errorMessageTitle, {
+				bAlertDialog: true,
+			});
+			return;
+		}
+
+		if (this.isActive) {
+			SteamClient.Browser.RestartJSContext();
+		} else {
+			fetchThemes();
+		}
 	}
 
 	showCtxMenu(event: React.MouseEvent<HTMLButtonElement>) {

@@ -46,7 +46,11 @@ class RouterHook extends Logger {
 	private MillenniumGamepadRouterWrapper = this.gamepadRouterWrapper.bind(this);
 	private MillenniumDesktopRouterWrapper = this.desktopRouterWrapper.bind(this);
 	private MillenniumGlobalComponentsWrapper = this.globalComponentsWrapper.bind(this);
-	private toReplace = new Map<string, ReactNode>();
+	// Both modes have routes with the same path (e.g. /library), so the originals are kept per mode.
+	private toReplace = new Map<EUIMode, Map<string, ReactNode>>([
+		[EUIMode.GamePad, new Map()],
+		[EUIMode.Desktop, new Map()],
+	]);
 	private desktopRouterPatch?: Patch;
 	private gamepadRouterPatch?: Patch;
 	private modeChangeRegistration?: any;
@@ -292,8 +296,8 @@ class RouterHook extends Logger {
 		}
 		const mainRouteList = (children as any).props.children[0].props.children;
 		const ingameRouteList = (children as any).props.children[1].props.children; // /appoverlay and /apprunning
-		this.processList(mainRouteList, routes, routePatches.get(EUIMode.GamePad), true, this.Route);
-		this.processList(ingameRouteList, null, routePatches.get(EUIMode.GamePad), false, this.Route);
+		this.processList(mainRouteList, routes, routePatches.get(EUIMode.GamePad), true, this.Route, EUIMode.GamePad);
+		this.processList(ingameRouteList, null, routePatches.get(EUIMode.GamePad), false, this.Route, EUIMode.GamePad);
 		this.debug('Rerendered gamepadui routes list');
 		return children;
 	}
@@ -307,7 +311,7 @@ class RouterHook extends Logger {
 			this.debug('routerWrapper wrong component?', children);
 			return children;
 		}
-		this.processList(mainRouteList, routes, routePatches.get(EUIMode.Desktop), true, this.DesktopRoute);
+		this.processList(mainRouteList, routes, routePatches.get(EUIMode.Desktop), true, this.DesktopRoute, EUIMode.Desktop);
 		const libraryRouteWrapper = mainRouteList.find((r: any) => r?.props && 'cm' in r.props && 'bShowDesktopUIContent' in r.props);
 
 		if (!this.wrappedDesktopLibraryMemo) {
@@ -320,7 +324,7 @@ class RouterHook extends Logger {
 					this.warn('failed to find library route list', ret);
 					return ret;
 				}
-				this.processList(libraryRouteList, null, routePatches.get(EUIMode.Desktop), false, this.DesktopRoute);
+				this.processList(libraryRouteList, null, routePatches.get(EUIMode.Desktop), false, this.DesktopRoute, EUIMode.Desktop);
 				return ret;
 			});
 			this.wrappedDesktopLibraryMemo = libraryRouteWrapper.type;
@@ -338,6 +342,7 @@ class RouterHook extends Logger {
 		routePatches: Map<string, Set<RoutePatch>> | null | undefined,
 		save: boolean,
 		RouteComponent: any,
+		uiMode: EUIMode.GamePad | EUIMode.Desktop,
 	) {
 		this.debug('Route list: ', routeList);
 		if (save) this.routes = routeList;
@@ -361,15 +366,16 @@ class RouterHook extends Logger {
 		// 	return;
 		// }
 
+		const toReplace = this.toReplace.get(uiMode)!;
 		routeList.forEach((route: Route, index: number) => {
-			const replaced = this.toReplace.get(route?.props?.path as string);
+			const replaced = toReplace.get(route?.props?.path as string);
 			if (replaced) {
 				routeList[index].props.children = replaced;
-				this.toReplace.delete(route?.props?.path as string);
+				toReplace.delete(route?.props?.path as string);
 			}
 
 			if (route?.props?.path && routePatches?.has(route.props.path as string)) {
-				this.toReplace.set(
+				toReplace.set(
 					route?.props?.path as string,
 					// @ts-ignore
 					routeList[index].props.children,

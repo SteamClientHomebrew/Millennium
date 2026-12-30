@@ -55,7 +55,9 @@ static int Lua_HttpRequest(lua_State* L)
 
         lua_getfield(L, 2, "data");
         if (lua_isstring(L, -1)) {
-            params["data"] = lua_tostring(L, -1);
+            size_t len = 0;
+            const char* data = lua_tolstring(L, -1, &len);
+            params["data"] = std::string(data, len);
         }
         lua_pop(L, 1);
 
@@ -139,7 +141,8 @@ static int Lua_HttpRequest(lua_State* L)
         lua_newtable(L);
 
         lua_pushstring(L, "body");
-        lua_pushstring(L, result.value("body", "").c_str());
+        const std::string body = result.value("body", "");
+        lua_pushlstring(L, body.data(), body.size());
         lua_settable(L, -3);
 
         lua_pushstring(L, "status");
@@ -165,6 +168,17 @@ static int Lua_HttpRequest(lua_State* L)
     }
 }
 
+/**
+ * Lua_HttpRequest reads the url at index 1 and the options at index 2.
+ * Move the url and options from the top of the stack to those positions.
+ */
+static int request_from_top(lua_State* L)
+{
+    lua_insert(L, 1);
+    lua_insert(L, 1);
+    return Lua_HttpRequest(L);
+}
+
 static int Lua_HttpGet(lua_State* L)
 {
     const char* url = luaL_checkstring(L, 1);
@@ -185,17 +199,13 @@ static int Lua_HttpGet(lua_State* L)
         }
     }
 
-    return Lua_HttpRequest(L);
+    return request_from_top(L);
 }
 
 static int Lua_HttpPost(lua_State* L)
 {
     const char* url = luaL_checkstring(L, 1);
-    const char* data = NULL;
-
-    if (lua_isstring(L, 2)) {
-        data = lua_tostring(L, 2);
-    }
+    lua_settop(L, 3); /* so a missing data or options argument reads as nil */
 
     lua_pushstring(L, url);
 
@@ -204,9 +214,9 @@ static int Lua_HttpPost(lua_State* L)
     lua_pushstring(L, "POST");
     lua_settable(L, -3);
 
-    if (data) {
+    if (lua_isstring(L, 2)) {
         lua_pushstring(L, "data");
-        lua_pushstring(L, data);
+        lua_pushvalue(L, 2);
         lua_settable(L, -3);
     }
 
@@ -219,17 +229,13 @@ static int Lua_HttpPost(lua_State* L)
         }
     }
 
-    return Lua_HttpRequest(L);
+    return request_from_top(L);
 }
 
 static int Lua_HttpPut(lua_State* L)
 {
     const char* url = luaL_checkstring(L, 1);
-    const char* data = NULL;
-
-    if (lua_isstring(L, 2)) {
-        data = lua_tostring(L, 2);
-    }
+    lua_settop(L, 3); /* so a missing data or options argument reads as nil */
 
     lua_pushstring(L, url);
 
@@ -238,9 +244,9 @@ static int Lua_HttpPut(lua_State* L)
     lua_pushstring(L, "PUT");
     lua_settable(L, -3);
 
-    if (data) {
+    if (lua_isstring(L, 2)) {
         lua_pushstring(L, "data");
-        lua_pushstring(L, data);
+        lua_pushvalue(L, 2);
         lua_settable(L, -3);
     }
 
@@ -253,7 +259,7 @@ static int Lua_HttpPut(lua_State* L)
         }
     }
 
-    return Lua_HttpRequest(L);
+    return request_from_top(L);
 }
 
 static int Lua_HttpDelete(lua_State* L)
@@ -276,7 +282,7 @@ static int Lua_HttpDelete(lua_State* L)
         }
     }
 
-    return Lua_HttpRequest(L);
+    return request_from_top(L);
 }
 
 /**

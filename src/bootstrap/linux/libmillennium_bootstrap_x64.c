@@ -47,7 +47,6 @@
 #ifdef __linux__
 #include "shared.h"
 
-#include <fcntl.h>
 #include <libgen.h>
 
 #define MILLENNIUM_X64_LIBRARY_NAME "libmillennium_x64.so"
@@ -60,6 +59,8 @@ static int b_has_loaded_millennium = 0;
 
 typedef int (*start_millennium_t)(void);
 typedef int (*stop_millennium_t)(void);
+
+static const char* get_own_directory(void);
 
 #ifdef MILLENNIUM_X64_PATH
 static const char* get_millennium_library_path(void)
@@ -74,9 +75,16 @@ static const char* get_millennium_library_path(void)
 
     if (!initialized) {
         const char* env_path = getenv("MILLENNIUM_RUNTIME_PATH_X64");
+        const char* own_dir = get_own_directory();
+
         if (env_path && env_path[0]) {
             snprintf(path_buffer, sizeof(path_buffer), "%s", env_path);
-        } else {
+        } else if (own_dir) {
+            snprintf(path_buffer, sizeof(path_buffer), "%s/%s", own_dir, MILLENNIUM_X64_LIBRARY_NAME);
+            if (access(path_buffer, R_OK) != 0) path_buffer[0] = '\0';
+        }
+
+        if (!path_buffer[0]) {
             snprintf(path_buffer, sizeof(path_buffer), "%s/%s", MILLENNIUM_DEFAULT_LIBRARY_DIR, MILLENNIUM_X64_LIBRARY_NAME);
         }
         initialized = 1;
@@ -127,23 +135,6 @@ static const char* get_hhx64_path(void)
     snprintf(path, sizeof(path), "%s/%s", dir, MILLENNIUM_HHX64_LIBRARY_NAME);
     return path;
 #endif
-}
-
-static int cmdline_has_arg(const char* needle)
-{
-    char buffer[4096];
-    int fd = open("/proc/self/cmdline", O_RDONLY);
-    if (fd < 0) return 0;
-
-    ssize_t len = read(fd, buffer, sizeof(buffer) - 1);
-    close(fd);
-    if (len <= 0) return 0;
-
-    buffer[len] = '\0';
-    for (ssize_t offset = 0; offset < len; offset += (ssize_t)strlen(buffer + offset) + 1) {
-        if (strcmp(buffer + offset, needle) == 0) return 1;
-    }
-    return 0;
 }
 
 /** "steam" inside a steamrt64 directory, and not the -child-update-ui helper that reuses the same binary. */

@@ -37,7 +37,7 @@
 #include <unordered_map>
 #include <limits>
 
-cdp_client::cdp_client(send_fn sender) : m_sender(std::move(sender)), m_callback_pool(std::make_shared<thread_pool>(4))
+cdp_client::cdp_client(send_fn sender) : m_sender(std::move(sender)), m_callback_pool(std::make_shared<thread_pool>(4)), m_fetch_pool(std::make_shared<thread_pool>(4))
 {
     /** start the cleanup thread worker */
     m_cleanup_thread = std::thread(&cdp_client::cleanup_loop, this);
@@ -135,6 +135,7 @@ void cdp_client::shutdown()
     }
     if (m_cleanup_thread.joinable()) m_cleanup_thread.join();
     if (m_callback_pool) m_callback_pool->shutdown();
+    if (m_fetch_pool) m_fetch_pool->shutdown();
 
     /** clear all event callbacks */
     {
@@ -238,6 +239,102 @@ void cdp_client::process_lifecycle(const std::string& method, const json& params
         for (const auto& request : cancelled) errors.push_back(cancellation_locked(*request, "CDP owner closed"));
     }
     for (size_t i = 0; i < cancelled.size(); ++i) fail_request(cancelled[i], errors[i]);
+}
+
+std::optional<json> cdp_client::get_execution_context(const std::string& session_id, int context_id) const
+{
+    std::lock_guard<std::mutex> lock(m_contexts_mutex);
+    const auto contexts = m_execution_contexts.find(session_id);
+    if (contexts == m_execution_contexts.end()) return std::nullopt;
+    const auto context = contexts->second.find(context_id);
+    return context != contexts->second.end() ? std::optional<json>(context->second) : std::nullopt;
+}
+
+/**
+ * CEF reports isolated worlds with an empty origin. A world always shares the document of its frame, so it takes the origin
+ * the frame's default context reported. Only the exact same frame counts, a parent frame can belong to someone else.
+ */
+void cdp_client::track_context_created_locked(json& context, int id, const std::string& session)
+{
+    const auto string_field = [](const json& value, const char* key) -> std::string
+    {
+        const auto it = value.find(key);
+        return it != value.end() && it->is_string() ? it->get<std::string>() : std::string{};
+    };
+
+    auto& contexts = m_execution_contexts[session];
+    auto& originless = m_originless_contexts[session];
+    originless.erase(id);
+
+    const auto aux = context.find("auxData");
+    const std::string frame = aux != context.end() && aux->is_object() ? string_field(*aux, "frameId") : std::string{};
+    if (!frame.empty()) {
+        const std::string type = string_field(*aux, "type");
+        const auto is_default = aux->find("isDefault");
+        const std::string origin = string_field(context, "origin");
+
+        if (type == "default" || (is_default != aux->end() && is_default->is_boolean() && is_default->get<bool>())) {
+            /** always overwrite, an opaque or empty origin has to displace the one of the previous document */
+            m_frame_origins[session][frame] = { id, origin };
+            const std::string inherited = origin == "null" ? std::string{} : origin;
+            for (const int world : originless) {
+                json& entry = contexts.at(world);
+                if (entry["auxData"]["frameId"] == frame) entry["origin"] = inherited;
+            }
+        } else if (type == "isolated" && origin.empty()) {
+            originless.insert(id);
+            const auto& frames = m_frame_origins[session];
+            const auto parent = frames.find(frame);
+            if (parent != frames.end() && !parent->second.origin.empty() && parent->second.origin != "null") context["origin"] = parent->second.origin;
+        }
+    }
+    contexts[id] = context;
+}
+
+void cdp_client::track_execution_contexts(const std::string& method, json& params, const std::string& session)
+{
+    const auto forget_session = [this](const std::string& id)
+    {
+        m_execution_contexts.erase(id);
+        m_frame_origins.erase(id);
+        m_originless_contexts.erase(id);
+    };
+
+    std::lock_guard<std::mutex> lock(m_contexts_mutex);
+    if (method == "Target.detachedFromTarget") {
+        const auto closed = params.find("sessionId");
+        if (closed != params.end() && closed->is_string()) forget_session(closed->get<std::string>());
+        return;
+    }
+    if (!method.starts_with("Runtime.")) return;
+
+    const auto id_field = [](const json& value, const char* key) -> std::optional<int>
+    {
+        const auto it = value.find(key);
+        return it != value.end() && it->is_number_integer() ? std::optional<int>(it->get<int>()) : std::nullopt;
+    };
+
+    if (method == "Runtime.executionContextCreated") {
+        const auto context = params.find("context");
+        if (context == params.end() || !context->is_object()) return;
+        if (const auto id = id_field(*context, "id")) track_context_created_locked(*context, *id, session);
+    } else if (method == "Runtime.executionContextDestroyed") {
+        const auto id = id_field(params, "executionContextId");
+        if (!id) return;
+        if (const auto contexts = m_execution_contexts.find(session); contexts != m_execution_contexts.end()) contexts->second.erase(*id);
+        if (const auto worlds = m_originless_contexts.find(session); worlds != m_originless_contexts.end()) worlds->second.erase(*id);
+        if (const auto frames = m_frame_origins.find(session); frames != m_frame_origins.end()) {
+            std::erase_if(frames->second, [&](const auto& frame) { return frame.second.default_ctx_id == *id; });
+        }
+    } else if (method == "Runtime.executionContextsCleared") {
+        forget_session(session);
+    } else if (method == "Runtime.bindingCalled") {
+        json& caller = params[caller_context_key] = nullptr;
+        const auto id = id_field(params, "executionContextId");
+        const auto contexts = m_execution_contexts.find(session);
+        if (!id || contexts == m_execution_contexts.end()) return;
+        if (const auto context = contexts->second.find(*id); context != contexts->second.end()) caller = context->second;
+    }
 }
 
 void cdp_client::set_shared_js_session_id(const std::string& sessionId)
@@ -514,6 +611,7 @@ void cdp_client::process_message(const std::string& payload)
         json params = message.contains("params") ? message["params"] : json::object();
         const std::string session = message.contains("sessionId") && message["sessionId"].is_string() ? message["sessionId"].get<std::string>() : "";
         process_lifecycle(method, params, session);
+        track_execution_contexts(method, params, session);
         if (!session.empty() && !params.contains("sessionId")) params["sessionId"] = session;
 
         std::vector<std::shared_ptr<event_callback>> callbacks;
@@ -527,9 +625,10 @@ void cdp_client::process_message(const std::string& payload)
             }
         }
 
+        const auto& pool = method == "Fetch.requestPaused" ? m_fetch_pool : m_callback_pool;
         for (const auto& callback : callbacks) {
-            if (m_callback_pool) {
-                m_callback_pool->enqueue([this, callback, params, session, method]()
+            if (pool) {
+                pool->enqueue([this, callback, params, session, method]()
                 {
                     try {
                         if (!session.empty() && method.rfind("Target.", 0) != 0 && method != "Runtime.executionContextDestroyed" && !is_session_active(session)) return;

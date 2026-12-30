@@ -34,6 +34,7 @@
 #include "millennium/logger.h"
 #include "millennium/plugin_ipc.h"
 #include "millennium/star_parser.h"
+#include "millennium/win32_text.h"
 #include "instrumentation/patch_registry.h"
 #include "mep/patch_update_notifier.h"
 
@@ -65,9 +66,7 @@ static std::string get_lua_host_exe()
 static std::string get_socket_path(const std::string& pluginName)
 {
 #ifdef _WIN32
-    const char* tmp = std::getenv("TEMP");
-    if (!tmp) tmp = "C:\\Windows\\Temp";
-    return std::format("{}\\millennium-plugin-{}-{}.sock", tmp, GetCurrentProcessId(), pluginName);
+    return std::format("{}\\millennium-plugin-{}-{}.sock", win32_text::temp_directory(), GetCurrentProcessId(), pluginName);
 #else
     return std::format("/tmp/millennium-plugin-{}-{}.sock", getpid(), pluginName);
 #endif

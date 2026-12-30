@@ -35,6 +35,9 @@ local parts = utils.split('a,b,c', ',')
 assert(#parts == 3, 'split count')
 assert(parts[1] == 'a' and parts[2] == 'b' and parts[3] == 'c', 'split values')
 
+local whole = utils.split('abc', '')
+assert(#whole == 1 and whole[1] == 'abc', 'split with an empty delimiter leaves the string whole')
+
 assert(utils.join({ 'a', 'b', 'c' }, '-') == 'a-b-c', 'join')
 
 -- table utils

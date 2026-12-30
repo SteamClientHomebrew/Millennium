@@ -149,7 +149,7 @@ export const fixtures: BackendFixtures<typeof backend> = {
         },
         uninstall: {
             route: "Core_UninstallTheme",
-            args: ["owner", "repo"],
+            args: ["Default"],
             response: { success: true },
         },
         isInstalled: {

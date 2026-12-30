@@ -4,6 +4,7 @@ cmake_minimum_required(VERSION 3.21)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   project(MillenniumPosixLifecycleTest LANGUAGES CXX)
   enable_testing()
+  find_package(nlohmann_json CONFIG REQUIRED)
 endif()
 
 if(NOT UNIX)
@@ -27,7 +28,7 @@ target_include_directories(millennium_posix_lifecycle_test BEFORE PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/stubs"
   "${_millennium_root}/src/include"
 )
-target_link_libraries(millennium_posix_lifecycle_test PRIVATE Threads::Threads)
+target_link_libraries(millennium_posix_lifecycle_test PRIVATE Threads::Threads nlohmann_json::nlohmann_json)
 
 foreach(_mode return exit explicit-stop)
   add_test(NAME posix_lifecycle_${_mode} COMMAND millennium_posix_lifecycle_test ${_mode})

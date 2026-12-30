@@ -58,3 +58,9 @@ void plugin_webkit_store::clear()
     std::lock_guard<std::mutex> lock(m_accessMutex);
     m_webkit_store.clear();
 }
+
+void plugin_webkit_store::replace_all(std::vector<item> items)
+{
+    std::lock_guard<std::mutex> lock(m_accessMutex);
+    m_webkit_store = std::move(items);
+}

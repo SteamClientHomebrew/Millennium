@@ -74,7 +74,7 @@ bool target_url::is_safe_for_network_hooks() const {
 bool target_url::is_safe_for_js() const {
     if (!m_valid) return false;
 
-    if (is_domain_match(m_host, "checkout.steampowered.com")) {
+    if (is_domain_match(m_host, k_steam_checkout)) {
         return false;
     }
 
@@ -94,6 +94,10 @@ bool target_url::is_steam_owned() const {
     return false;
 }
 
+bool target_url::matches(const std::regex& pattern) const {
+    return m_raw_url.size() <= k_max_matched_length && std::regex_match(m_raw_url, pattern);
+}
+
 bool target_url::allows_webkit_injection(const std::vector<network_hook_ctl::hook_item>& hooks) const {
     if (!m_valid) return false;
     if (!is_safe_for_js()) return false;
@@ -101,6 +105,6 @@ bool target_url::allows_webkit_injection(const std::vector<network_hook_ctl::hoo
     if (is_steam_owned()) return true;
 
     return std::any_of(hooks.begin(), hooks.end(), [this](const auto& hook_item) {
-        return std::regex_match(m_raw_url, hook_item.hook.url_pattern);
+        return matches(hook_item.hook.url_pattern);
     });
 }

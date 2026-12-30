@@ -162,7 +162,8 @@ int Lua_Split(lua_State* L)
     std::string delimiter(delim);
     size_t pos = 0;
 
-    while ((pos = s.find(delimiter)) != std::string::npos) {
+    /* an empty delimiter matches everywhere without moving on, so leave the string whole */
+    while (!delimiter.empty() && (pos = s.find(delimiter)) != std::string::npos) {
         lua_pushstring(L, s.substr(0, pos).c_str());
         lua_rawseti(L, -2, index++);
         s.erase(0, pos + delimiter.length());
