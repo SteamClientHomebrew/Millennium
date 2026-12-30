@@ -5,6 +5,7 @@ set(TEST_SOURCES
   test_sdk_ready.cc
   plugin_deps_test.cc
   test_theme_class_remapper.cc
+  test_css_parser.cc
   test_vfs_access.cc
   test_ffi_access.cc
   ${CMAKE_SOURCE_DIR}/src/mep/ffi_recorder.cc
@@ -12,6 +13,7 @@ set(TEST_SOURCES
   ${CMAKE_SOURCE_DIR}/src/mep/sdk_ready_bus.cc
   ${CMAKE_SOURCE_DIR}/src/engine/plugin_deps.cc
   ${CMAKE_SOURCE_DIR}/src/engine/theme_class_remapper.cc
+  ${CMAKE_SOURCE_DIR}/src/bindings/css_parser.cc
   ${CMAKE_SOURCE_DIR}/src/engine/vfs_access.cc
   ${CMAKE_SOURCE_DIR}/src/engine/ffi_access.cc
   ${CMAKE_SOURCE_DIR}/src/util/semver.cc
