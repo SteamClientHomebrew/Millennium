@@ -249,7 +249,7 @@ static void send_patches_to_parent(lua_State* L)
 }
 
 constexpr int kMaxTableDepth = 64;
-constexpr size_t kMaxReturnValueSize = plugin_ipc::MAX_FRAME_SIZE / 2;
+constexpr size_t kMaxReturnValueSize = 8u * 1024u * 1024u; /* 8 MB */
 
 static int lua_abs_index(lua_State* L, int idx)
 {

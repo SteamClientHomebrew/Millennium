@@ -820,8 +820,6 @@ void plugin_loader::setup_child_request_handler()
                 };
             }
 
-            static constexpr size_t MAX_RESPONSE_BODY = 64u * 1024u * 1024u; /* 64 MB */
-
             struct body_ctx
             {
                 std::string data;
@@ -834,7 +832,7 @@ void plugin_loader::setup_child_request_handler()
             {
                 auto* ctx = static_cast<body_ctx*>(ud);
                 size_t bytes = size * nmemb;
-                if (ctx->data.size() + bytes > MAX_RESPONSE_BODY) {
+                if (ctx->data.size() + bytes > plugin_ipc::MAX_HTTP_BODY_SIZE) {
                     ctx->exceeded = true;
                     return 0; /* abort transfer */
                 }
