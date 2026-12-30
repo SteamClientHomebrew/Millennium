@@ -40,3 +40,20 @@ assert(datetime.diff(2000, 1000, 'seconds') == 1, 'diff in seconds')
 assert(datetime.diff(61000, 1000, 'minutes') == 1, 'diff in minutes')
 assert(datetime.diff(86400000, 0, 'days') == 1, 'diff in days')
 assert(datetime.diff(2000, 1000, 'milliseconds') == 1000, 'diff in ms')
+
+-- create / parse: local time in, the same local time out, in summer as well as in winter
+for month = 1, 12 do
+    local created = datetime.create({ year = 2026, month = month, day = 15, hour = 12, minute = 30, second = 0 })
+    local expected = string.format('2026-%02d-15 12:30:00', month)
+    assert(datetime.format(created) == expected, 'create should give ' .. expected .. ', got ' .. datetime.format(created))
+    assert(datetime.parse(expected) == created, 'parse and create should agree on ' .. expected)
+    assert(datetime.components(created).hour == 12, 'components should give back the same hour in month ' .. month)
+end
+
+-- components: a date the platform can't convert (before 1970 on Windows) returns nil + error
+local old, old_err = datetime.components(-365 * 86400000, true)
+if old then
+    assert(old.year == 1969, 'components before 1970, got ' .. tostring(old.year))
+else
+    assert(type(old_err) == 'string', 'components out of range should return error string as second value')
+end
