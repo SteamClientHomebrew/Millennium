@@ -30,9 +30,36 @@
 
 #include <lua.hpp>
 #include <filesystem>
+#include <string>
 #include <system_error>
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace fs = std::filesystem;
+
+/**
+ * path.string() throws on Windows when a name doesn't fit the system code page.
+ * Put a '?' in place of those characters instead, like the ANSI Windows APIs do, so one name can't fail a whole listing.
+ */
+static std::string path_to_string(const fs::path& path)
+{
+#ifdef _WIN32
+    try {
+        return path.string();
+    } catch (const std::system_error&) {
+        const std::wstring& wide = path.native();
+        const DWORD flags = GetACP() == CP_UTF8 ? 0 : WC_NO_BEST_FIT_CHARS;
+        const int len = WideCharToMultiByte(CP_ACP, flags, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+        std::string out(static_cast<size_t>(len), '\0');
+        WideCharToMultiByte(CP_ACP, flags, wide.data(), static_cast<int>(wide.size()), out.data(), len, nullptr, nullptr);
+        return out;
+    }
+#else
+    return path.string();
+#endif
+}
 
 int Lua_Exists(lua_State* L)
 {
@@ -137,10 +164,10 @@ int Lua_ListDirectory(lua_State* L)
     for (const auto& entry : fs::directory_iterator(path, ec)) {
         lua_newtable(L);
 
-        lua_pushstring(L, entry.path().filename().string().c_str());
+        lua_pushstring(L, path_to_string(entry.path().filename()).c_str());
         lua_setfield(L, -2, "name");
 
-        lua_pushstring(L, entry.path().string().c_str());
+        lua_pushstring(L, path_to_string(entry.path()).c_str());
         lua_setfield(L, -2, "path");
 
         lua_pushboolean(L, entry.is_directory());
@@ -188,10 +215,10 @@ int Lua_ListDirectoryRecursive(lua_State* L)
         const auto& entry = *it;
         lua_newtable(L);
 
-        lua_pushstring(L, entry.path().filename().string().c_str());
+        lua_pushstring(L, path_to_string(entry.path().filename()).c_str());
         lua_setfield(L, -2, "name");
 
-        lua_pushstring(L, entry.path().string().c_str());
+        lua_pushstring(L, path_to_string(entry.path()).c_str());
         lua_setfield(L, -2, "path");
 
         lua_pushboolean(L, entry.is_directory());
