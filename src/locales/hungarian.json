@@ -302,5 +302,9 @@
   "dependencyVersionNewerThan": "újabb, mint {0}",
   "dependencyVersionOlderThan": "régebbi, mint {0}",
   "dependencyVersionExact": "verzió: {0}",
-  "dependencyBrowsePlugins": "Bővítmények keresése a steambrew.app oldalon"
+  "dependencyBrowsePlugins": "Bővítmények keresése a steambrew.app oldalon",
+  "strSortBy": "Rendezés",
+  "sortOrderDefault": "Alapértelmezett",
+  "sortOrderName": "Név szerint",
+  "sortOrderEnabledFirst": "Engedélyezettek elöl"
 }
