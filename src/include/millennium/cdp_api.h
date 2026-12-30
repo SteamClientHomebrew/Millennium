@@ -247,6 +247,8 @@ class cdp_client : public std::enable_shared_from_this<cdp_client>
     /** thread pool for running event callbacks without blocking message processing */
     std::shared_ptr<thread_pool> m_callback_pool;
 
+    std::shared_ptr<thread_pool> m_fetch_pool;
+
     /** runs in m_cleanup_thread, periodically times out old requests */
     void cleanup_loop();
     void cleanup_stale_requests();

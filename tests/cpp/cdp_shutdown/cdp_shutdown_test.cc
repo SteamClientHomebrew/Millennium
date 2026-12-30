@@ -508,6 +508,42 @@ static void blocked_callbacks()
     f.client.shutdown();
 }
 
+static void paused_request_while_callbacks_wait()
+{
+    fixture f;
+    f.attach("page", "page-session");
+    std::array<std::promise<int>, 4> replies;
+    std::array<std::future<int>, 4> requests;
+    for (size_t i = 0; i < requests.size(); ++i) requests[i] = replies[i].get_future();
+    std::atomic<int> next{0};
+    std::atomic<int> answered{0};
+    std::mutex id_mutex;
+    f.client.on("Runtime.bindingCalled", [&](const json&)
+    {
+        std::future<json> evaluated;
+        {
+            std::lock_guard<std::mutex> lock(id_mutex);
+            evaluated = f.client.send_host("Runtime.evaluate", {}, "page-session");
+            replies[next.fetch_add(1)].set_value(f.last_id());
+        }
+        evaluated.get();
+        ++answered;
+    });
+    std::promise<void> continued;
+    auto committed = continued.get_future();
+    f.client.on("Fetch.requestPaused", [&](const json&) { continued.set_value(); });
+
+    for (int i = 0; i < 4; ++i) f.event("Runtime.bindingCalled", {}, "page-session");
+    for (auto& request : requests) require(request.wait_for(1s) == std::future_status::ready, "Callback workers did not block");
+
+    f.event("Fetch.requestPaused", {{"requestId", "document"}});
+    require(committed.wait_for(1s) == std::future_status::ready, "Paused request waited for callbacks that wait for the page");
+    for (auto& request : requests) f.result(request.get());
+    f.drain_callbacks();
+    require(answered == 4, "Callbacks did not resume after the page committed");
+    f.client.shutdown();
+}
+
 static void queued_context_cleanup()
 {
     fixture f;
@@ -723,6 +759,7 @@ int main(int argc, char** argv)
         else if (mode == "error-race") error_before_event();
         else if (mode == "context-cleanup") queued_context_cleanup();
         else if (mode == "blocked") blocked_callbacks();
+        else if (mode == "paused-request") paused_request_while_callbacks_wait();
         else if (mode == "races") completion_races();
         else if (mode == "queued") queued_transport();
         else throw std::runtime_error("Unknown test mode");

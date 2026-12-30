@@ -37,7 +37,7 @@
 #include <unordered_map>
 #include <limits>
 
-cdp_client::cdp_client(send_fn sender) : m_sender(std::move(sender)), m_callback_pool(std::make_shared<thread_pool>(4))
+cdp_client::cdp_client(send_fn sender) : m_sender(std::move(sender)), m_callback_pool(std::make_shared<thread_pool>(4)), m_fetch_pool(std::make_shared<thread_pool>(4))
 {
     /** start the cleanup thread worker */
     m_cleanup_thread = std::thread(&cdp_client::cleanup_loop, this);
@@ -135,6 +135,7 @@ void cdp_client::shutdown()
     }
     if (m_cleanup_thread.joinable()) m_cleanup_thread.join();
     if (m_callback_pool) m_callback_pool->shutdown();
+    if (m_fetch_pool) m_fetch_pool->shutdown();
 
     /** clear all event callbacks */
     {
@@ -624,9 +625,10 @@ void cdp_client::process_message(const std::string& payload)
             }
         }
 
+        const auto& pool = method == "Fetch.requestPaused" ? m_fetch_pool : m_callback_pool;
         for (const auto& callback : callbacks) {
-            if (m_callback_pool) {
-                m_callback_pool->enqueue([this, callback, params, session, method]()
+            if (pool) {
+                pool->enqueue([this, callback, params, session, method]()
                 {
                     try {
                         if (!session.empty() && method.rfind("Target.", 0) != 0 && method != "Runtime.executionContextDestroyed" && !is_session_active(session)) return;
