@@ -98,6 +98,7 @@ static int datetime_parse(lua_State* L)
         return 2;
     }
 
+    tm.tm_isdst = -1; /* let mktime work out daylight saving time */
     auto tp = system_clock::from_time_t(std::mktime(&tm));
     auto ms = duration_cast<milliseconds>(tp.time_since_epoch()).count();
 
@@ -158,6 +159,13 @@ static int datetime_components(lua_State* L)
     auto t = system_clock::to_time_t(tp);
     std::tm* tm = utc ? std::gmtime(&t) : std::localtime(&t);
 
+    /* out of range, on Windows that includes dates before 1970 */
+    if (!tm) {
+        lua_pushnil(L);
+        lua_pushstring(L, "Date out of range");
+        return 2;
+    }
+
     lua_createtable(L, 0, 7);
     lua_pushinteger(L, tm->tm_year + 1900);
     lua_setfield(L, -2, "year");
@@ -207,6 +215,7 @@ static int datetime_create(lua_State* L)
     tm.tm_sec = lua_tointeger(L, -1);
     lua_pop(L, 1);
 
+    tm.tm_isdst = -1; /* let mktime work out daylight saving time */
     auto tp = system_clock::from_time_t(std::mktime(&tm));
     auto ms = duration_cast<milliseconds>(tp.time_since_epoch()).count();
 
