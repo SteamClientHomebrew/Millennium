@@ -105,7 +105,11 @@ using socket_fd = int;
 constexpr socket_fd INVALID_FD = -1;
 #endif
 
-static constexpr uint32_t MAX_FRAME_SIZE = 16u * 1024u * 1024u; /* 16 MB */
+/* largest http response body handed to a plugin */
+static constexpr uint32_t MAX_HTTP_BODY_SIZE = 64u * 1024u * 1024u; /* 64 MB */
+
+/* a frame over this limit closes the connection for good, so it has to fit the body above plus its headers */
+static constexpr uint32_t MAX_FRAME_SIZE = MAX_HTTP_BODY_SIZE + 1024u * 1024u; /* 65 MB */
 
 inline bool recv_all(socket_fd fd, void* buf, size_t n)
 {
