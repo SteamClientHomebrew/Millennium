@@ -6,6 +6,7 @@
 
 #include <unordered_map>
 #include <string>
+#include <vector>
 
 extern rpc_client* g_rpc;
 
@@ -272,10 +273,17 @@ void register_config_module(lua_State* L)
 
 void dispatch_config_change(lua_State* L, const std::string& key, const json& value)
 {
+    /* a callback can subscribe or unsubscribe while we run it, so don't walk the map itself */
+    std::vector<int> ids;
     for (const auto& [id, cb] : g_config_callbacks) {
-        if (!cb.key.empty() && cb.key != key) continue;
+        if (cb.key.empty() || cb.key == key) ids.push_back(id);
+    }
 
-        lua_rawgeti(L, LUA_REGISTRYINDEX, cb.lua_ref);
+    for (int id : ids) {
+        auto it = g_config_callbacks.find(id);
+        if (it == g_config_callbacks.end()) continue;
+
+        lua_rawgeti(L, LUA_REGISTRYINDEX, it->second.lua_ref);
         lua_pushstring(L, key.c_str());
         push_json_value(L, value);
 
