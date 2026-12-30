@@ -34,7 +34,7 @@ if(MILLENNIUM_BUILD_TESTS)
 endif()
 
 if(MILLENNIUM_RUN_TESTS_ON_BUILD)
-    set(_run_tests_deps millennium_cpp_tests millennium_cdp_shutdown_test millennium_cdp_reconnect_test)
+    set(_run_tests_deps millennium_cpp_tests millennium_cdp_shutdown_test millennium_cdp_reconnect_test millennium_webkit_origin_tests)
     if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         list(APPEND _run_tests_deps millennium_cdp_connector_test)
     endif()

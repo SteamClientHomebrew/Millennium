@@ -34,6 +34,7 @@ catch_discover_tests(millennium_cpp_tests)
 
 add_subdirectory(cdp_shutdown)
 add_subdirectory(cdp_reconnect)
+add_subdirectory(webkit_origin)
 
 if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_subdirectory(cdp_connector)

@@ -108,7 +108,18 @@ class ffi_binder : public std::enable_shared_from_this<ffi_binder>
     std::vector<int> m_internal_tokens;                                            // tokens for our own internal listeners
     std::mutex m_ctx_mutex;
 
-    void callback_into_js(const json params, const int request_id, ordered_json result);
+    /**
+     * isolated worlds that arrived without an origin before their frame's default context did.
+     * m_pending_isolated_mutex is always taken before the cdp_client's own locks.
+     */
+    std::mutex m_pending_isolated_mutex;
+    std::unordered_map<std::string, std::unordered_map<std::string, std::vector<json>>> m_pending_isolated; // session -> frame id -> contexts
+
+    /** largest payload of a refused caller that is still parsed to find its call id */
+    static constexpr size_t max_refused_payload_size = 64 * 1024;
+
+    void callback_into_js(const json params, const int request_id, ordered_json result, bool wait_for_result = true);
+    void refuse_call(const json& params);
 
     /**
      * event handlers for Runtime.bindingCalled events
@@ -120,6 +131,14 @@ class ffi_binder : public std::enable_shared_from_this<ffi_binder>
     void plugin_console_hdlr(const json& params);
     void execution_ctx_created_hdlr(const json& params);
     void execution_ctx_destroyed_hdlr(const json& params);
+
+    void install_bindings(const json& context, const std::string& session_id);
+    /** returns the context to install bindings on now, or nullopt if it has to wait for its frame or is already gone */
+    std::optional<json> resolve_isolated_ctx(const json& context, const std::string& frame_id, const std::string& session_id);
+    /** installs the bindings on worlds that were waiting for the default context of this frame */
+    void bind_pending_isolated(const std::string& frame_id, const std::string& session_id);
+    /** drops pending worlds of a session that no longer exist */
+    void prune_pending_isolated(const std::string& session_id);
 
     void cdp_proxy_call(const std::string& plugin_name, int callback_id, const std::string& method, const json& params, const std::string& session_id, int main_ctx_id,
                         const std::optional<std::string>& target_session);
