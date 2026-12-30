@@ -1,7 +1,7 @@
 include_guard(GLOBAL)
 
 set(MILLENNIUM_LINUX_HOST_LIBRARY_PATHS
-    "/run/host/usr/lib64;/run/host/usr/lib;/run/host/usr/lib/x86_64-linux-gnu"
+    "/run/host/usr/lib64;/run/host/usr/lib;/run/host/usr/lib/x86_64-linux-gnu;/run/parent/usr/lib/x86_64-linux-gnu"
     CACHE STRING "Host library directories visible inside SteamRT3 (empty disables host RPATH)")
 
 function(millennium_configure_linux_host_rpath target)

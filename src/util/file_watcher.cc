@@ -1,6 +1,6 @@
 #include "millennium/file_watcher.h"
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
 #include <sys/inotify.h>
 #include <unistd.h>
 #include <poll.h>
@@ -104,6 +104,24 @@ void file_watcher::watch_loop()
     CloseHandle(overlapped.hEvent);
     CloseHandle(m_dir_handle);
     m_dir_handle = INVALID_HANDLE_VALUE;
+}
+#elif defined(__APPLE__)
+void file_watcher::watch_loop()
+{
+    // No inotify: poll the modification time, then let a burst of writes settle.
+    std::error_code error;
+    auto seen = std::filesystem::last_write_time(m_file_path, error);
+    while (m_running.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        auto now = std::filesystem::last_write_time(m_file_path, error);
+        if (error || now == seen) continue;
+        do {
+            seen = now;
+            std::this_thread::sleep_for(m_debounce);
+            now = std::filesystem::last_write_time(m_file_path, error);
+        } while (!error && now != seen);
+        if (!error && m_running.load() && m_on_change) m_on_change();
+    }
 }
 #else
 void file_watcher::watch_loop()

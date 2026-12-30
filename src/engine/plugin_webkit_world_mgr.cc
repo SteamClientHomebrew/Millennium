@@ -37,6 +37,8 @@
 #include "millennium/auth.h"
 #include "millennium/url_parser.h"
 #include "millennium/target_url.h"
+#include "millennium/ffi_access.h"
+#include "millennium/vfs_access.h"
 #include <format>
 
 webkit_world_mgr::webkit_world_mgr(std::shared_ptr<cdp_client> client, std::shared_ptr<plugin_manager> plugin_manager, std::shared_ptr<network_hook_ctl> network_hook_ctl,
@@ -80,23 +82,38 @@ bool webkit_world_mgr::is_valid_target_url(const std::string& url) const
     return target_url(url).allows_webkit_injection(m_network_hook_ctl->get_hook_list());
 }
 
-void webkit_world_mgr::attach_to_target(const std::string& target_id, const std::string& url)
+void webkit_world_mgr::detach_session(const std::string& session_id)
+{
+    if (session_id.empty() || m_shutdown.load(std::memory_order_acquire) || !m_client->is_session_active(session_id)) {
+        return;
+    }
+    try {
+        (void)m_client->send_host("Target.detachFromTarget", json{ { "sessionId", session_id } }).get();
+    } catch (const cdp_cancelled&) {
+    } catch (const std::exception& e) {
+        LOG_ERROR("webkit_world_mgr: failed to detach session {}: {}", session_id, e.what());
+    }
+}
+
+std::string webkit_world_mgr::attach_to_target(const std::string& target_id, const std::string& url)
 {
     if (m_shutdown.load(std::memory_order_acquire)) {
-        return;
+        return {};
     }
     {
         std::lock_guard<std::mutex> lock(m_targets_mutex);
-        auto [it, inserted] = m_attached_targets.try_emplace(target_id, target_context{ "", "", {}, true });
+        auto [it, inserted] = m_attached_targets.try_emplace(target_id, target_context{ "", {}, true });
 
         if (!inserted) {
             if (it->second.attaching || !it->second.session_id.empty()) {
-                return;
+                return {};
             }
             it->second.attaching = true;
         }
     }
 
+    /** set while the session isn't tracked in m_attached_targets, so the caller can detach it */
+    std::string uncommitted;
     try {
         const json attach_params = {
             { "targetId", target_id },
@@ -112,10 +129,11 @@ void webkit_world_mgr::attach_to_target(const std::string& target_id, const std:
             if (it != m_attached_targets.end()) {
                 it->second.attaching = false;
             }
-            return;
+            return {};
         }
 
-        std::string session_id = attach_result["sessionId"].get<std::string>();
+        const std::string session_id = attach_result["sessionId"].get<std::string>();
+        uncommitted = session_id;
 
         m_client->send_host("Runtime.enable", json::object(), session_id).get();
         m_client->send_host("Page.enable", json::object(), session_id).get();
@@ -135,32 +153,52 @@ void webkit_world_mgr::attach_to_target(const std::string& target_id, const std:
             if (it != m_attached_targets.end()) {
                 it->second.attaching = false;
             }
-            return;
+            return session_id;
         }
 
         /**
          * reload only if top level and steam owned. extern pages: steamdb, csstats, etc, may break on reloads.
          * it seems this reload interferes with some versions of CF turnstile.
          */
-        bool is_top_level = !frame_tree_result["frameTree"]["frame"].contains("parentId");
-        bool can_reload = is_top_level && target_url(url).is_steam_owned();
+        const bool is_top_level = !frame_tree_result["frameTree"]["frame"].contains("parentId");
+        const bool is_steam_page = target_url(url).is_steam_owned();
+        const bool can_reload = is_top_level && is_steam_page;
+
+#ifdef __APPLE__
+        /**
+         * the macOS CDP bridge is bound to a single browser host, so the root Fetch.enable never sees
+         * requests from other targets. it stays on for the whole session, the patterns only match
+         * Steam documents and Millennium's own hosts.
+         */
+        m_network_hook_ctl->enable_for_session(session_id);
+#endif
 
         {
             std::lock_guard<std::mutex> lock(m_targets_mutex);
             auto it = m_attached_targets.find(target_id);
-            if (it == m_attached_targets.end()) return;
+            if (it == m_attached_targets.end()) return session_id;
             if (!m_client->is_session_active(session_id)) {
                 m_attached_targets.erase(it);
-                return;
+                return {};
             }
-            it->second = target_context{ session_id, "", {}, false };
+            it->second = target_context{ session_id, {}, false };
+            uncommitted.clear();
         }
-        expose_millennium_to_ctx(session_id, can_reload);
+        expose_millennium_to_ctx(session_id, can_reload, is_steam_page);
+
+        const auto target = m_client->send_host("Target.getTargetInfo", { { "targetId", target_id } }).get();
+        const std::string current_url = target.at("targetInfo").value("url", url);
+        if (is_valid_target_url(current_url) && !target_url(current_url).is_steam_owned()) {
+            m_network_hook_ctl->permit_page(current_url);
+            expose_plugins_to_website(target_id, current_url);
+        }
+        return {};
 
     } catch (const cdp_cancelled&) {
         /** if the target died before we could attach, that's totally fine. */
         std::lock_guard<std::mutex> lock(m_targets_mutex);
         m_attached_targets.erase(target_id);
+        return {};
     } catch (const std::exception& e) {
         LOG_ERROR("webkit_world_mgr: exception while attaching to target {}: {}", target_id, e.what());
 
@@ -169,21 +207,49 @@ void webkit_world_mgr::attach_to_target(const std::string& target_id, const std:
         if (it != m_attached_targets.end()) {
             it->second.attaching = false;
         }
+        return uncommitted;
     }
 }
 
-std::string webkit_world_mgr::compile_api_shim()
+std::string webkit_world_mgr::compile_domain_guard(const json& domains)
+{
+    return std::format("{}.some((domain) => location.hostname === domain || location.hostname.endsWith('.' + domain))", domains.dump());
+}
+
+std::string webkit_world_mgr::compile_steam_guard()
+{
+    json domains = json::array();
+    for (const char* domain : k_steam_tlds) domains.push_back(domain);
+
+    return std::format("{} && !{}", compile_domain_guard(domains), compile_domain_guard(json::array({ k_steam_checkout })));
+}
+
+std::string webkit_world_mgr::compile_origin_guard(const std::string& origin)
+{
+    return std::format("location.origin === {}", json(origin).dump());
+}
+
+std::string webkit_world_mgr::compile_api_shim(const std::string& guard, shim_scope scope)
 {
     constexpr const char* m_api_shim_script = R"(
 /**
  * This file is auto-generated by Millennium
  * {0}
  */
+(() => {{
+if (!({6})) {{
+    {7}
+    return;
+}}
+if (globalThis.__millennium_webkit_started__) return;
+globalThis.__millennium_webkit_started__ = true;
+
 console.log("%cMillennium%c loading webkit modules...", "background: white; color: black; padding: 2px 6px; border-radius: 6px;", "");
 
 import('{1}')
 .then(module => (new module.default).startBrowser([{2}], [{3}], [{4}], '{5}'))
 .catch((error) => console.error("%cMillennium%c failed to load webkit modules.", "background: black; color: red; padding: 2px 6px; border-radius: 2px;", "", error));
+}})();
 )";
 
     const std::string m_ftp_url = m_network_hook_ctl->get_ftp_url();
@@ -204,11 +270,36 @@ import('{1}')
     const std::string location = GET_GITHUB_URL_FROM_HERE();
     const std::string ftp_path = m_ftp_url + platform::get_millennium_preload_path();
     const std::string ftp_base = m_ftp_url + GetScrambledApiPathToken();
+    const std::string hide_binding = scope != shim_scope::page ? "" : std::format("delete globalThis.{};", ffi_constants::binding_name);
 
-    return std::format(m_api_shim_script, location, ftp_path, plugins, modules, "", ftp_base);
+    return std::format(m_api_shim_script, location, ftp_path, plugins, scope == shim_scope::page ? modules : "", scope == shim_scope::isolated ? modules : "", ftp_base, guard, hide_binding);
 }
 
-void webkit_world_mgr::expose_millennium_to_ctx(const std::string& session_id, bool can_reload)
+std::string webkit_world_mgr::compile_star_shim(const std::string& guard, const std::string& plugin_name)
+{
+    constexpr const char* m_api_shim_script = R"((async () => {{
+if (!({4}) || globalThis.__millennium_webkit_started__) return;
+globalThis.__millennium_webkit_started__ = true;
+try {{
+    const _preload = await import('{0}');
+    await (new _preload.default).startBrowser([], [], [], '{1}');
+    const _r = await fetch('{2}');
+    const _s = await _r.text();
+    (0, eval)(_s);
+}} catch (e) {{
+    console.error('%cMillennium%c webkit plugin {3} failed to load', 'background:black;color:red;padding:2px 6px;border-radius:2px', '', e);
+}}
+}})();)";
+
+    const std::string ftp_url = m_network_hook_ctl->get_ftp_url();
+    const std::string preload_url = ftp_url + platform::get_millennium_preload_path();
+    const std::string ftp_base = ftp_url + GetScrambledApiPathToken();
+    const std::string webkit_url = std::format("{}star/{}/webkit.js", ftp_url, plugin_name);
+
+    return std::format(m_api_shim_script, preload_url, ftp_base, webkit_url, plugin_name, guard);
+}
+
+void webkit_world_mgr::expose_millennium_to_ctx(const std::string& session_id, bool can_reload, bool is_steam_page)
 {
     try {
         /**
@@ -220,63 +311,31 @@ void webkit_world_mgr::expose_millennium_to_ctx(const std::string& session_id, b
         };
         m_client->send_host("Runtime.addBinding", add_binding_params, session_id).get();
 
-        /** remove previously registered script for this session (if any) to avoid stacking */
-        {
-            std::string stale_script_id;
-            {
-                std::lock_guard<std::mutex> lock(m_targets_mutex);
-                for (auto& [tid, ctx] : m_attached_targets) {
-                    if (ctx.session_id == session_id && !ctx.script_id.empty()) {
-                        stale_script_id = std::move(ctx.script_id);
-                        ctx.script_id.clear();
-                        break;
-                    }
-                }
-            }
-            if (!stale_script_id.empty()) {
-                try {
-                    m_client
-                        ->send_host("Page.removeScriptToEvaluateOnNewDocument",
-                                    json{
-                                        { "identifier", stale_script_id }
-                    },
-                                    session_id)
-                        .get();
-                } catch (const cdp_cancelled&) {
-                    throw;
-                } catch (const std::exception& e) {
-                    LOG_ERROR("webkit_world_mgr: failed to remove stale script: {}", e.what());
-                }
-            }
-        }
+        const std::string steam_guard = compile_steam_guard();
+        const std::string api_shim = compile_api_shim(steam_guard, shim_scope::page);
 
         /** register script to run on every navigation (main world) */
         const json add_script_params = {
-            { "source", this->compile_api_shim() }
+            { "source", api_shim }
         };
-        auto script_result = m_client->send_host("Page.addScriptToEvaluateOnNewDocument", add_script_params, session_id).get();
+        m_client->send_host("Page.addScriptToEvaluateOnNewDocument", add_script_params, session_id).get();
 
-        /** save script id so we can remove it later */
-        if (script_result.contains("identifier")) {
-            std::lock_guard<std::mutex> lock(m_targets_mutex);
-            for (auto& [tid, ctx] : m_attached_targets) {
-                if (ctx.session_id == session_id) {
-                    ctx.script_id = script_result["identifier"].get<std::string>();
-                    break;
-                }
-            }
+        const std::string checkout_guard = compile_domain_guard(json::array({ k_steam_checkout }));
+        run_in_isolated_world(session_id, "checkout", compile_api_shim(checkout_guard, shim_scope::styles_only), false);
+
+        for (const auto& item : m_plugin_webkit_store->get()) {
+            if (item.format != plugin_manager::plugin_format::star) continue;
+            run_in_isolated_world(session_id, item.plugin_name, compile_star_shim(steam_guard, item.plugin_name), is_steam_page && !can_reload);
         }
-
-        expose_star_webkit_to_ctx(session_id, can_reload);
 
         if (can_reload) {
             /** reload page to apply CSP bypass and run script */
             m_client->send_host("Page.reload", json::object(), session_id).get();
             logger.log("webkit_world_mgr: reloaded page for session {} (top-level target)", session_id);
-        } else {
+        } else if (is_steam_page) {
             /** nested target - can't reload, just evaluate immediately (CSP bypass already applied) */
             const json evaluate_params = {
-                { "expression", this->compile_api_shim() }
+                { "expression", api_shim }
             };
             m_client->send_host("Runtime.evaluate", evaluate_params, session_id).get();
             logger.log("webkit_world_mgr: evaluated script in session {} (nested target, no reload)", session_id);
@@ -286,6 +345,61 @@ void webkit_world_mgr::expose_millennium_to_ctx(const std::string& session_id, b
         return;
     } catch (const std::exception& e) {
         LOG_ERROR("webkit_world_mgr: failed to expose millennium to session {}: {}", session_id, e.what());
+    }
+}
+
+void webkit_world_mgr::expose_plugins_to_website(const std::string& target_id, const std::string& url)
+{
+    const std::string origin = vfs_access::origin_of(url);
+    std::string session_id;
+    {
+        std::lock_guard<std::mutex> lock(m_targets_mutex);
+        const auto it = m_attached_targets.find(target_id);
+        if (it == m_attached_targets.end() || it->second.session_id.empty()) return;
+        if (!it->second.website_origins.insert(origin).second) return;
+        session_id = it->second.session_id;
+    }
+
+    try {
+        const std::string guard = compile_origin_guard(origin);
+        run_in_isolated_world(session_id, "shared", compile_api_shim(guard, shim_scope::isolated), true);
+
+        for (const auto& item : m_plugin_webkit_store->get()) {
+            if (item.format != plugin_manager::plugin_format::star) continue;
+            run_in_isolated_world(session_id, item.plugin_name, compile_star_shim(guard, item.plugin_name), true);
+        }
+    } catch (const cdp_cancelled&) {
+        return;
+    }
+}
+
+void webkit_world_mgr::run_in_isolated_world(const std::string& session_id, const std::string& name, const std::string& script, bool run_now)
+{
+    const std::string world_name = ffi_access::world_name(name);
+    try {
+        const json add_params = {
+            { "source",    script     },
+            { "worldName", world_name }
+        };
+        m_client->send_host("Page.addScriptToEvaluateOnNewDocument", add_params, session_id).get();
+        if (!run_now) return;
+
+        const auto frame_tree = m_client->send_host("Page.getFrameTree", json::object(), session_id).get();
+        const json create_params = {
+            { "frameId",              frame_tree["frameTree"]["frame"]["id"] },
+            { "worldName",            world_name                             },
+            { "grantUniversalAccess", false                                  }
+        };
+        const auto world = m_client->send_host("Page.createIsolatedWorld", create_params, session_id).get();
+        const json eval_params = {
+            { "expression", script                       },
+            { "contextId",  world["executionContextId"] }
+        };
+        m_client->send_host("Runtime.evaluate", eval_params, session_id).get();
+    } catch (const cdp_cancelled&) {
+        throw;
+    } catch (const std::exception& e) {
+        LOG_ERROR("webkit_world_mgr: failed to run '{}' in an isolated world: {}", name, e.what());
     }
 }
 
@@ -304,6 +418,7 @@ void webkit_world_mgr::target_create_hdlr(const json& params)
     std::string target_id = target_info["targetId"].get<std::string>();
 
     if (!is_valid_target_url(url)) return;
+    m_network_hook_ctl->permit_page(url);
     if (m_shutdown.load(std::memory_order_acquire)) return;
     {
         std::lock_guard<std::mutex> lock(m_inflight_mutex);
@@ -318,10 +433,13 @@ void webkit_world_mgr::target_create_hdlr(const json& params)
             m_attachments_in_flight.erase(target_id);
             return;
         }
-        attach_to_target(target_id, url);
+        const std::string uncommitted = attach_to_target(target_id, url);
 
-        std::lock_guard<std::mutex> lock(m_inflight_mutex);
-        m_attachments_in_flight.erase(target_id);
+        {
+            std::lock_guard<std::mutex> lock(m_inflight_mutex);
+            m_attachments_in_flight.erase(target_id);
+        }
+        detach_session(uncommitted);
     }
 }
 
@@ -361,12 +479,16 @@ void webkit_world_mgr::target_change_hdlr(const json& params)
     }
 
     if (!is_valid_target_url(url)) return;
+    m_network_hook_ctl->permit_page(url);
+    bool is_attached = false;
     {
         std::lock_guard<std::mutex> lock(m_targets_mutex);
         auto it = m_attached_targets.find(target_id);
-        if (it != m_attached_targets.end() && !it->second.session_id.empty()) {
-            return;
-        }
+        is_attached = it != m_attached_targets.end() && !it->second.session_id.empty();
+    }
+    if (is_attached) {
+        if (!target_url(url).is_steam_owned()) expose_plugins_to_website(target_id, url);
+        return;
     }
     {
         std::lock_guard<std::mutex> lock(m_inflight_mutex);
@@ -380,15 +502,13 @@ void webkit_world_mgr::target_change_hdlr(const json& params)
         return;
     }
     {
-        if (m_shutdown.load(std::memory_order_acquire)) {
+        const std::string uncommitted = attach_to_target(target_id, url);
+
+        {
             std::lock_guard<std::mutex> lock(m_inflight_mutex);
             m_attachments_in_flight.erase(target_id);
-            return;
         }
-        attach_to_target(target_id, url);
-
-        std::lock_guard<std::mutex> lock(m_inflight_mutex);
-        m_attachments_in_flight.erase(target_id);
+        detach_session(uncommitted);
     }
 }
 
@@ -407,117 +527,4 @@ void webkit_world_mgr::setup_event_listeners()
         }
     }));
     m_listener_tokens.push_back(m_client->on("Target.targetInfoChanged", std::bind(&webkit_world_mgr::target_change_hdlr, this, std::placeholders::_1)));
-}
-
-void webkit_world_mgr::expose_star_webkit_to_ctx(const std::string& session_id, bool can_reload)
-{
-    constexpr const char* m_api_shim_script = R"((async () => {{
-try {{
-    const _preload = await import('{}');
-    await (new _preload.default).startBrowser([], [], [], '{}');
-    const _r = await fetch('{}');
-    const _s = await _r.text();
-    (0, eval)(_s);
-}} catch (e) {{
-    console.error('%cMillennium%c webkit plugin {} failed to load', 'background:black;color:red;padding:2px 6px;border-radius:2px', '', e);
-}}
-}})();)";
-
-    const auto webkit_items = m_plugin_webkit_store->get();
-    const std::string ftp_url = m_network_hook_ctl->get_ftp_url();
-
-    /** remove any previously registered isolated-world scripts for this session */
-    {
-        std::vector<std::string> stale_script_ids;
-        {
-            std::lock_guard<std::mutex> lock(m_targets_mutex);
-            for (auto& [tid, ctx] : m_attached_targets) {
-                if (ctx.session_id != session_id) continue;
-                stale_script_ids = std::move(ctx.star_script_ids);
-                ctx.star_script_ids.clear();
-                break;
-            }
-        }
-        for (const auto& sid : stale_script_ids) {
-            try {
-                m_client
-                    ->send_host("Page.removeScriptToEvaluateOnNewDocument",
-                                json{
-                                    { "identifier", sid }
-                },
-                                session_id)
-                    .get();
-            } catch (const cdp_cancelled&) {
-                throw;
-            } catch (const std::exception& e) {
-                LOG_ERROR("webkit_world_mgr: failed to remove stale script: {}", e.what());
-            }
-        }
-    }
-
-    /** lazy frame id, only needed for the non-reload (createIsolatedWorld) path */
-    std::optional<std::string> cached_frame_id;
-
-    const std::string preload_url = ftp_url + platform::get_millennium_preload_path();
-    const std::string ftp_base = ftp_url + GetScrambledApiPathToken();
-
-    for (const auto& item : webkit_items) {
-        if (item.format != plugin_manager::plugin_format::star) continue;
-
-        const std::string world_name = std::format("millennium-webkit-{}", item.plugin_name);
-        const std::string webkit_url = std::format("{}star/{}/webkit.js", ftp_url, item.plugin_name);
-
-        const std::string wrapper_script = std::format(m_api_shim_script, preload_url, ftp_base, webkit_url, item.plugin_name);
-
-        if (can_reload) {
-            try {
-                const json add_params = {
-                    { "source",    wrapper_script },
-                    { "worldName", world_name     }
-                };
-                auto result = m_client->send_host("Page.addScriptToEvaluateOnNewDocument", add_params, session_id).get();
-
-                if (result.contains("identifier") && result["identifier"].is_string()) {
-                    std::lock_guard<std::mutex> lock(m_targets_mutex);
-                    for (auto& [tid, ctx] : m_attached_targets) {
-                        if (ctx.session_id == session_id) {
-                            ctx.star_script_ids.push_back(result["identifier"].get<std::string>());
-                            break;
-                        }
-                    }
-                }
-                logger.log("webkit_world_mgr: registered isolated world '{}' for session {}", world_name, session_id);
-            } catch (const cdp_cancelled&) {
-                throw;
-            } catch (const std::exception& e) {
-                LOG_ERROR("webkit_world_mgr: failed to register isolated world '{}': {}", world_name, e.what());
-            }
-        } else {
-            try {
-                if (!cached_frame_id.has_value()) {
-                    auto ft = m_client->send_host("Page.getFrameTree", json::object(), session_id).get();
-                    cached_frame_id = ft["frameTree"]["frame"]["id"].get<std::string>();
-                }
-
-                const json create_params = {
-                    { "frameId",              *cached_frame_id },
-                    { "worldName",            world_name       },
-                    { "grantUniversalAccess", false            }
-                };
-                auto world_result = m_client->send_host("Page.createIsolatedWorld", create_params, session_id).get();
-                const int ctx_id = world_result["executionContextId"].get<int>();
-
-                const json eval_params = {
-                    { "expression", wrapper_script },
-                    { "contextId",  ctx_id         }
-                };
-                m_client->send_host("Runtime.evaluate", eval_params, session_id).get();
-                logger.log("webkit_world_mgr: created isolated world '{}' (ctx {}) for session {}", world_name, ctx_id, session_id);
-            } catch (const cdp_cancelled&) {
-                throw;
-            } catch (const std::exception& e) {
-                LOG_ERROR("webkit_world_mgr: failed to create isolated world '{}': {}", world_name, e.what());
-            }
-        }
-    }
 }

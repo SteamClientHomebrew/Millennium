@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[cfg(not(windows))]
+#[cfg(all(unix, not(target_os = "macos")))]
 use std::os::unix::io::FromRawFd;
 #[cfg(windows)]
 use std::os::windows::io::FromRawHandle;
@@ -18,8 +18,22 @@ pub struct PatchDef {
 
 static WRITE_CH: OnceLock<Mutex<File>> = OnceLock::new();
 
-fn parse_args() -> Option<(File, File)> {
-    #[cfg(not(windows))]
+pub fn channels_from_args() -> Option<(File, File)> {
+    // macOS: the runtime listens on a unix socket and the browser connects; the
+    // stream's read and write halves become two File owners.
+    #[cfg(target_os = "macos")]
+    {
+        let path = std::env::var_os("MILLENNIUM_LOOPBACK_SOCKET").filter(|p| !p.is_empty())?;
+        for _ in 0..100 {
+            if let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) {
+                let write = stream.try_clone().ok()?;
+                return Some((File::from(std::os::fd::OwnedFd::from(stream)), File::from(std::os::fd::OwnedFd::from(write))));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        None
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         for arg in std::env::args() {
             if let Some(val) = arg.strip_prefix("--millennium-loopback-ipc-fds=") {
@@ -103,30 +117,30 @@ fn parse_patch_list(patches_val: &Value) -> Vec<PatchDef> {
     defs
 }
 
-pub fn init<F: Fn(Vec<PatchDef>) + Send + 'static>(on_patch_list: F) {
-    let (mut read_file, write_file) = match parse_args() {
-        Some(pair) => pair,
-        None => {
-            log::warn!("no --millennium-loopback-ipc-fds/handles arg; patch engine disabled");
-            return;
-        }
-    };
-
+pub fn init<F: Fn(Vec<PatchDef>) + Send + 'static>(
+    (mut read_file, write_file): (File, File),
+    on_patch_list: F,
+) {
     WRITE_CH.set(Mutex::new(write_file)).ok();
 
-    std::thread::spawn(move || loop {
-        match read_frame(&mut read_file) {
-            Ok(frame) => {
-                let val = match rmp_serde::from_slice::<Value>(&frame) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-                if val.get("type").and_then(|t| t.as_str()) == Some("patch_list") {
+    let ready = rmp_serde::to_vec_named(&serde_json::json!({"type": "patch_list_ready"}))
+        .expect("serialize patch_list_ready");
+    std::thread::spawn(move || {
+        while let Ok(frame) = read_frame(&mut read_file) {
+            // The host waits for a reply before it sends another list, even if this one is unreadable.
+            let Ok(val) = rmp_serde::from_slice::<Value>(&frame) else {
+                send_frame(&ready);
+                continue;
+            };
+            match val.get("type").and_then(Value::as_str) {
+                Some("patch_list") => {
                     let defs = val.get("patches").map(parse_patch_list).unwrap_or_default();
                     on_patch_list(defs);
                 }
+                Some("patch_list_changed") => {}
+                _ => continue,
             }
-            Err(_) => break,
+            send_frame(&ready);
         }
     });
 }

@@ -230,6 +230,10 @@ else()
     string(APPEND CMAKE_C_FLAGS   " -w")
     string(APPEND CMAKE_CXX_FLAGS " -w")
 
+    if(APPLE)
+        include("${MILLENNIUM_BASE}/scripts/cmake/macos_runtime_deps.cmake")
+    endif()
+
     add_subdirectory("${luajit_SOURCE_DIR}"        "${luajit_BINARY_DIR}"       )
     add_subdirectory("${curl_SOURCE_DIR}"          "${curl_BINARY_DIR}"         )
     add_subdirectory("${nlohmann_json_SOURCE_DIR}" "${nlohmann_json_BINARY_DIR}")

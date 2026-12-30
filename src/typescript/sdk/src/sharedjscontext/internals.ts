@@ -76,6 +76,7 @@ function scan() {
 		const found = matches.get(definition.name);
 		if (found?.size === 1) resolved[definition.name] = [...found][0];
 		else if (found && found.size > 1) logger.warn(`Internal '${definition.name}' matched ${found.size} exports, not using any`);
+		else logger.warn(`Internal '${definition.name}' was not found in any Steam module`);
 	}
 
 	const rowClass = findClass('PanelSectionRow');

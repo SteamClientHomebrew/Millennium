@@ -36,13 +36,18 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
-#include <memory>
-#include <mutex>
+#include <cstring>
 #include <thread>
 #include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__APPLE__)
+#include <poll.h>
+#include <unistd.h>
+#include <libkern/OSByteOrder.h>
+#define htole32(x) OSSwapHostToLittleInt32(x)
+#define le32toh(x) OSSwapLittleToHostInt32(x)
 #else
 #include <unistd.h>
 #include <endian.h>
@@ -53,8 +58,29 @@ using namespace mep;
 
 #ifdef _WIN32
 using fd_t = HANDLE;
-static const fd_t INVALID_FD = INVALID_HANDLE_VALUE;
+#else
+using fd_t = int;
+#endif
 
+struct LoopbackConn
+{
+    fd_t write_fd;
+    fd_t read_fd;
+#ifdef __APPLE__
+    int stop_fd;
+    bool wait_for_io(int fd, short events) const
+    {
+        pollfd fds[] = { { fd, events, 0 }, { stop_fd, POLLIN, 0 } };
+        int result;
+        do {
+            result = poll(fds, 2, -1);
+        } while (result < 0 && errno == EINTR);
+        return result > 0 && !fds[1].revents;
+    }
+#endif
+};
+
+#ifdef _WIN32
 static inline uint32_t to_le32(uint32_t x)
 {
     return x;
@@ -64,15 +90,15 @@ static inline uint32_t from_le32(uint32_t x)
     return x;
 }
 
-static bool write_all(fd_t fd, const void* buf, size_t n)
+static bool write_all(const LoopbackConn& conn, const void* buf, size_t n)
 {
     DWORD written;
-    return WriteFile(fd, buf, static_cast<DWORD>(n), &written, nullptr) && written == static_cast<DWORD>(n);
+    return WriteFile(conn.write_fd, buf, static_cast<DWORD>(n), &written, nullptr) && written == static_cast<DWORD>(n);
 }
-static bool read_all(fd_t fd, void* buf, size_t n)
+static bool read_all(const LoopbackConn& conn, void* buf, size_t n)
 {
     DWORD got;
-    return ReadFile(fd, buf, static_cast<DWORD>(n), &got, nullptr) && got == static_cast<DWORD>(n);
+    return ReadFile(conn.read_fd, buf, static_cast<DWORD>(n), &got, nullptr) && got == static_cast<DWORD>(n);
 }
 static void close_fd(fd_t fd)
 {
@@ -80,9 +106,6 @@ static void close_fd(fd_t fd)
 }
 
 #else
-using fd_t = int;
-static const fd_t INVALID_FD = -1;
-
 static inline uint32_t to_le32(uint32_t x)
 {
     return htole32(x);
@@ -92,22 +115,34 @@ static inline uint32_t from_le32(uint32_t x)
     return le32toh(x);
 }
 
-static bool write_all(fd_t fd, const void* buf, size_t n)
+static bool write_all(const LoopbackConn& conn, const void* buf, size_t n)
 {
     const char* p = static_cast<const char*>(buf);
     while (n > 0) {
-        ssize_t w = ::write(fd, p, n);
+#ifdef __APPLE__
+        if (!conn.wait_for_io(conn.write_fd, POLLOUT)) return false;
+#endif
+        ssize_t w = ::write(conn.write_fd, p, n);
+#ifdef __APPLE__
+        if (w < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+#endif
         if (w <= 0) return false;
         p += w;
         n -= static_cast<size_t>(w);
     }
     return true;
 }
-static bool read_all(fd_t fd, void* buf, size_t n)
+static bool read_all(const LoopbackConn& conn, void* buf, size_t n)
 {
     char* p = static_cast<char*>(buf);
     while (n > 0) {
-        ssize_t r = ::read(fd, p, n);
+#ifdef __APPLE__
+        if (!conn.wait_for_io(conn.read_fd, POLLIN)) return false;
+#endif
+        ssize_t r = ::read(conn.read_fd, p, n);
+#ifdef __APPLE__
+        if (r < 0 && (errno == EINTR || errno == EAGAIN)) continue;
+#endif
         if (r <= 0) return false;
         p += r;
         n -= static_cast<size_t>(r);
@@ -120,62 +155,74 @@ static void close_fd(fd_t fd)
 }
 #endif
 
-static bool write_frame(fd_t fd, const std::vector<uint8_t>& payload)
+static constexpr size_t max_payload_size = 8u * 1024u * 1024u;
+
+static std::vector<uint8_t> encode_frame(const json& message)
 {
-    uint32_t len_le = to_le32(static_cast<uint32_t>(payload.size()));
-    return write_all(fd, &len_le, sizeof(len_le)) && write_all(fd, payload.data(), payload.size());
+    std::vector<uint8_t> frame(sizeof(uint32_t));
+    json::to_msgpack(message, frame);
+    const auto len = to_le32(static_cast<uint32_t>(frame.size() - sizeof(uint32_t)));
+    std::memcpy(frame.data(), &len, sizeof(len));
+    return frame;
 }
 
-static bool read_frame(fd_t fd, std::vector<uint8_t>& out)
+static bool read_frame(const LoopbackConn& conn, std::vector<uint8_t>& out)
 {
     uint32_t len_le = 0;
-    if (!read_all(fd, &len_le, sizeof(len_le))) return false;
+    if (!read_all(conn, &len_le, sizeof(len_le))) return false;
     const uint32_t len = from_le32(len_le);
-    if (len == 0 || len > 8u * 1024u * 1024u) return false;
+    if (len == 0 || len > max_payload_size) return false;
     out.resize(len);
-    return read_all(fd, out.data(), len);
+    return read_all(conn, out.data(), len);
 }
 
-static std::vector<uint8_t> build_patch_list_payload()
+static void run_loopback_conn(LoopbackConn conn)
 {
-    return json::to_msgpack(json{
-        { "type",    "patch_list"             },
-        { "patches", patch_registry_to_json() }
-    });
-}
-
-struct LoopbackConn
-{
-    std::atomic<bool> alive{ true };
-    std::atomic<bool> ready{ false };
-    std::mutex write_mu;
-    fd_t write_fd = INVALID_FD;
-    fd_t read_fd = INVALID_FD;
-    int notifier_id = -1;
-};
-
-static bool conn_write_frame(LoopbackConn& conn, const std::vector<uint8_t>& payload)
-{
-    std::lock_guard<std::mutex> lock(conn.write_mu);
-    if (conn.write_fd == INVALID_FD) return false;
-    return write_frame(conn.write_fd, payload);
-}
-
-static void conn_close_write(LoopbackConn& conn)
-{
-    std::lock_guard<std::mutex> lock(conn.write_mu);
-    if (conn.write_fd != INVALID_FD) {
+    enum class State { busy, pending, idle, closed };
+    std::atomic<State> state{ State::pending };
+    auto send = [&](const std::vector<uint8_t>& frame)
+    {
+        if (write_all(conn, frame.data(), frame.size())) return;
+        logger.warn("loopback IPC: write failed, dropping connection");
+        state = State::closed;
         close_fd(conn.write_fd);
-        conn.write_fd = INVALID_FD;
-    }
-}
+    };
 
-static void reader_loop(std::shared_ptr<LoopbackConn> conn)
-{
+    // notify() holds the listener lock. Only wake an idle Helper, at most once
+    // until it replies. The connection thread sends the full list.
+    const auto changed = encode_frame({ { "type", "patch_list_changed" } });
+    auto& notifier = patch_update_notifier::instance();
+    const int listener = notifier.add_listener([&]
+    {
+        auto previous = State::busy;
+        state.compare_exchange_strong(previous, State::pending);
+        if (previous == State::idle) {
+            state = State::pending;
+            send(changed);
+        }
+    });
+
+    // The Helper writes logs while applying a list. Read through its ready
+    // message before sending the next one so neither pipe backs up.
+    auto on_ready = [&]
+    {
+        for (;;) {
+            auto previous = State::busy;
+            state.compare_exchange_strong(previous, State::idle);
+            if (previous != State::pending) return;
+
+            state = State::busy;
+            const auto frame = encode_frame({ { "type", "patch_list" }, { "patches", patch_registry_to_json() } });
+            if (frame.size() <= sizeof(uint32_t) + max_payload_size) return send(frame);
+
+            // Nothing went out, so there's no reply to wait for.
+            logger.warn("loopback IPC: skipping patch list larger than 8 MiB");
+        }
+    };
+
+    on_ready();
     std::vector<uint8_t> buf;
-    while (conn->alive.load()) {
-        if (!read_frame(conn->read_fd, buf)) break;
-
+    while (state != State::closed && read_frame(conn, buf)) {
         json msg;
         try {
             msg = json::from_msgpack(buf);
@@ -188,15 +235,10 @@ static void reader_loop(std::shared_ptr<LoopbackConn> conn)
         const std::string type = type_it->get<std::string>();
 
         try {
-            if (type == "log") {
-                const std::string lvl = msg.value("level", "info");
-                const std::string message = msg.value("message", "");
-                if (lvl == "error")
-                    logger.print(" PATCHER ", message, COL_MAGENTA);
-                else if (lvl == "warn")
-                    logger.print(" PATCHER ", message, COL_MAGENTA);
-                else
-                    logger.print(" PATCHER ", message, COL_MAGENTA);
+            if (type == "patch_list_ready") {
+                on_ready();
+            } else if (type == "log") {
+                logger.print(" PATCHER ", msg.value("message", ""), COL_MAGENTA);
             } else if (type == "patch_event") {
                 patch_event ev;
                 ev.event_type = msg.value("event_type", "");
@@ -217,53 +259,20 @@ static void reader_loop(std::shared_ptr<LoopbackConn> conn)
         }
     }
 
-    conn->alive.store(false);
-
-    if (conn->notifier_id >= 0) {
-        patch_update_notifier::instance().remove_listener(conn->notifier_id);
-        conn->notifier_id = -1;
-    }
-
-    conn_close_write(*conn);
-    close_fd(conn->read_fd);
-    conn->read_fd = INVALID_FD;
+    notifier.remove_listener(listener);
+    if (state != State::closed) close_fd(conn.write_fd);
+    close_fd(conn.read_fd);
 }
 
+#ifdef __APPLE__
+void serve_loopback_conn(int write_fd, int read_fd, int stop_fd)
+{
+    run_loopback_conn({ write_fd, read_fd, stop_fd });
+}
+#else
 void register_loopback_conn(fd_t write_fd, fd_t read_fd)
 {
-    auto conn = std::make_shared<LoopbackConn>();
-    conn->write_fd = write_fd;
-    conn->read_fd = read_fd;
-
-    /**
-     * The first frame is written from the connection's own thread: on Windows this runs inside the
-     * CreateProcess hook, before the webhelper exists to read the pipe, so a patch list bigger than
-     * the pipe buffer (~4 KB) would block the hook and Steam would never start (#947).
-     */
-    std::thread([conn = std::move(conn)]() mutable
-    {
-        conn->notifier_id = patch_update_notifier::instance().add_listener([conn]()
-        {
-            if (!conn->alive.load() || !conn->ready.load()) return;
-            if (!conn_write_frame(*conn, build_patch_list_payload())) {
-                conn->alive.store(false);
-                conn_close_write(*conn);
-            }
-        });
-
-        bool delivered = conn_write_frame(*conn, build_patch_list_payload());
-        conn->ready.store(true);
-        delivered = delivered && conn_write_frame(*conn, build_patch_list_payload());
-
-        if (!delivered) {
-            logger.warn("loopback IPC: initial patch list write failed, dropping connection");
-            conn->alive.store(false);
-            patch_update_notifier::instance().remove_listener(conn->notifier_id);
-            conn_close_write(*conn);
-            close_fd(conn->read_fd);
-            return;
-        }
-
-        reader_loop(std::move(conn));
-    }).detach();
+    // On Windows the CreateProcess hook must return before the Helper can drain the pipe (#947).
+    std::thread(run_loopback_conn, LoopbackConn{ write_fd, read_fd }).detach();
 }
+#endif

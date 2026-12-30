@@ -221,7 +221,7 @@ void head::css_parser::parse_properties(const std::string& block, std::map<std::
     }
 }
 
-nlohmann::json head::css_parser::parse_root_colors(const std::string& filePath)
+nlohmann::json head::css_parser::parse_root_colors(const std::filesystem::path& filePath)
 {
     std::ifstream file(filePath);
     if (!file.is_open()) return nlohmann::json::array();

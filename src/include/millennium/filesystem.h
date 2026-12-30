@@ -51,13 +51,21 @@ class file_exception : public std::exception
     std::string msg;
 };
 
+/**
+ * Convert between paths and UTF-8 text, with forward slashes. Use these for names that end up in JSON, the config or a URL.
+ * On Windows, path::string() and path(std::string) use the ANSI code page instead: string() throws when a name
+ * doesn't fit in it, and returns invalid UTF-8 for accented letters. Neither of these throws on malformed input.
+ */
+std::filesystem::path path_from_utf8(const std::string& text);
+std::string path_to_utf8(const std::filesystem::path& path);
+
 std::filesystem::path get_steam_path();
 std::filesystem::path get_millennium_path();
 std::filesystem::path get_millennium_bin_path();
 std::filesystem::path get_install_path();
 nlohmann::json read_file_json(const std::string& filename, bool* success = nullptr);
 std::string read_file(const std::string& filename);
-std::vector<char> read_file_bytes(const std::string& filePath);
+std::vector<char> read_file_bytes(const std::filesystem::path& filePath);
 void write_file(const std::filesystem::path& filePath, std::string content);
 void write_file_bytes(const std::filesystem::path& filePath, const std::vector<unsigned char>& fileContent);
 std::string get_millennium_preload_path();

@@ -74,7 +74,7 @@ bool target_url::is_safe_for_network_hooks() const {
 bool target_url::is_safe_for_js() const {
     if (!m_valid) return false;
 
-    if (is_domain_match(m_host, "checkout.steampowered.com")) {
+    if (is_domain_match(m_host, k_steam_checkout)) {
         return false;
     }
 

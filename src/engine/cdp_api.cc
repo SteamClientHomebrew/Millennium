@@ -240,6 +240,40 @@ void cdp_client::process_lifecycle(const std::string& method, const json& params
     for (size_t i = 0; i < cancelled.size(); ++i) fail_request(cancelled[i], errors[i]);
 }
 
+void cdp_client::track_execution_contexts(const std::string& method, json& params, const std::string& session)
+{
+    if (method == "Target.detachedFromTarget") {
+        const auto closed = params.find("sessionId");
+        if (closed != params.end() && closed->is_string()) m_execution_contexts.erase(closed->get<std::string>());
+        return;
+    }
+    if (!method.starts_with("Runtime.")) return;
+
+    const auto id_field = [](const json& value, const char* key) -> std::optional<int>
+    {
+        const auto it = value.find(key);
+        return it != value.end() && it->is_number_integer() ? std::optional<int>(it->get<int>()) : std::nullopt;
+    };
+
+    if (method == "Runtime.executionContextCreated") {
+        const auto context = params.find("context");
+        if (context == params.end() || !context->is_object()) return;
+        if (const auto id = id_field(*context, "id")) m_execution_contexts[session][*id] = *context;
+    } else if (method == "Runtime.executionContextDestroyed") {
+        const auto id = id_field(params, "executionContextId");
+        const auto contexts = m_execution_contexts.find(session);
+        if (id && contexts != m_execution_contexts.end()) contexts->second.erase(*id);
+    } else if (method == "Runtime.executionContextsCleared") {
+        m_execution_contexts.erase(session);
+    } else if (method == "Runtime.bindingCalled") {
+        json& caller = params[caller_context_key] = nullptr;
+        const auto id = id_field(params, "executionContextId");
+        const auto contexts = m_execution_contexts.find(session);
+        if (!id || contexts == m_execution_contexts.end()) return;
+        if (const auto context = contexts->second.find(*id); context != contexts->second.end()) caller = context->second;
+    }
+}
+
 void cdp_client::set_shared_js_session_id(const std::string& sessionId)
 {
     {
@@ -336,7 +370,7 @@ std::future<json> cdp_client::send_host(const std::string& method, const json& p
     std::lock_guard<std::mutex> send_lock(m_send_mutex);
     {
         std::lock_guard<std::mutex> lock(m_requests_mutex);
-        if (!m_pending_requests.count(id)) return future;
+        if (m_shutdown.load(std::memory_order_acquire) || !m_pending_requests.count(id)) return future;
     }
     try {
         if (!m_sender(payload)) error = std::make_exception_ptr(std::runtime_error("Send failed"));
@@ -514,6 +548,7 @@ void cdp_client::process_message(const std::string& payload)
         json params = message.contains("params") ? message["params"] : json::object();
         const std::string session = message.contains("sessionId") && message["sessionId"].is_string() ? message["sessionId"].get<std::string>() : "";
         process_lifecycle(method, params, session);
+        track_execution_contexts(method, params, session);
         if (!session.empty() && !params.contains("sessionId")) params["sessionId"] = session;
 
         std::vector<std::shared_ptr<event_callback>> callbacks;

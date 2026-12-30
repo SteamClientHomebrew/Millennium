@@ -43,6 +43,7 @@
 #include "millennium/plugin_manager.h"
 #include "millennium/types.h"
 #include "millennium/plugin_ipc.h"
+#include "millennium/win32_text.h"
 
 #include <format>
 #include <lua.hpp>
@@ -62,6 +63,7 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <afunix.h>
+#include <shellapi.h>
 #else
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -110,6 +112,20 @@ std::string g_backend_dir;
 std::string g_backend_file;
 bool g_plugin_is_v2 = false;
 std::unordered_map<std::string, AssetEntry> g_asset_index;
+
+#ifdef _WIN32
+/* the socket path as UTF-8. argv is in the ANSI code page, which can't hold every user name */
+static std::string get_socket_path_argument()
+{
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return {};
+
+    std::string socket_path = argc >= 2 ? win32_text::wide_to_utf8(argv[1]) : std::string();
+    LocalFree(argv);
+    return socket_path;
+}
+#endif
 
 static plugin_ipc::socket_fd connect_to_parent(const char* socket_path)
 {
@@ -635,7 +651,11 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    const char* socket_path = argv[1];
+#ifdef _WIN32
+    const std::string socket_path = get_socket_path_argument();
+#else
+    const std::string socket_path = argv[1];
+#endif
 
 #if defined(__linux__)
     g_expected_ppid = getppid();
@@ -646,7 +666,7 @@ int main(int argc, char* argv[])
     sigaction(SIGHUP, &sa, nullptr);
 #endif
 
-    plugin_ipc::socket_fd fd = connect_to_parent(socket_path);
+    plugin_ipc::socket_fd fd = connect_to_parent(socket_path.c_str());
     if (fd == plugin_ipc::INVALID_FD) {
         return 1;
     }

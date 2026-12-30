@@ -1,5 +1,6 @@
 #pragma once
 
+#include "millennium/filesystem.h"
 #include <filesystem>
 #include <string_view>
 
@@ -68,7 +69,7 @@ static constexpr file_type_t file_types[] = {
 [[nodiscard]]
 inline file_type get_file_type(const std::filesystem::path& path)
 {
-    const auto ext = path.extension().string();
+    const auto ext = platform::path_to_utf8(path.extension());
     for (const auto& entry : file_types)
         if (ext == entry.extension) return entry.type;
 

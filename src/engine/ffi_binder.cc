@@ -29,6 +29,7 @@
  */
 
 #include "millennium/ffi_binder.h"
+#include "millennium/ffi_access.h"
 #include "millennium/logger.h"
 #include "millennium/core_ipc.h"
 #include "mep/ffi_recorder.h"
@@ -88,9 +89,15 @@ void ffi_binder::register_isolated_ctx(const std::string& plugin_name, int isola
 void ffi_binder::callback_into_js(const json params, const int request_id, ordered_json result)
 {
     json eval_params = {
-        { "contextId", params["executionContextId"] },
         { "expression", std::format("window.{}.__handleResponse({}, {})", ffi_constants::frontend_binding_name, request_id, result.dump()) }
     };
+
+    const auto caller = params.find(cdp_client::caller_context_key);
+    if (caller != params.end() && caller->contains("uniqueId")) {
+        eval_params["uniqueContextId"] = (*caller)["uniqueId"];
+    } else {
+        eval_params["contextId"] = params["executionContextId"];
+    }
 
     auto eval_result = m_client->send_host("Runtime.evaluate", eval_params, params["sessionId"].get<std::string>()).get();
     if (eval_result.contains("exceptionDetails")) {
@@ -441,6 +448,17 @@ void ffi_binder::binding_call_hdlr(const json& params)
     }
 
     const std::string& binding_name = params["name"].get_ref<const std::string&>();
+    const ffi_access::caller who = ffi_access::classify(params.value(cdp_client::caller_context_key, json()));
+
+    if (who == ffi_access::caller::none) {
+        return;
+    }
+
+    const bool is_open_to_web = binding_name == ffi_constants::binding_name || binding_name == ffi_constants::plugin_console_binding_name;
+    if (who != ffi_access::caller::client && !is_open_to_web) {
+        logger.warn("ffi_binder: refused a call to '{}' from a web page", binding_name);
+        return;
+    }
 
     if (binding_name == ffi_constants::extension_binding_name) {
         extension_route_hdlr(params);
@@ -480,7 +498,11 @@ void ffi_binder::binding_call_hdlr(const json& params)
         const auto request_id = payload["call_id"].get<int>();
 
         const auto t0 = std::chrono::steady_clock::now();
-        const auto result = m_ipc_main->process_message(payload);
+        if (!ffi_access::allows_message(who, payload, [this] { return m_plugin_manager->get_enabled_plugin_names(); })) {
+            throw std::runtime_error("Millennium doesn't allow web pages to make this call");
+        }
+        auto result = m_ipc_main->process_message(payload);
+        ffi_access::redact_response(who, payload, result);
         const auto t1 = std::chrono::steady_clock::now();
 
         /**
@@ -533,73 +555,37 @@ void ffi_binder::execution_ctx_created_hdlr(const json& params)
         return;
     }
 
-    std::string session_id = params["sessionId"].get<std::string>();
-
+    const std::string session_id = params["sessionId"].get<std::string>();
     const auto& context = params["context"];
     if (!context.contains("id")) {
         return;
     }
 
-    int context_id = context["id"].get<int>();
-
-    try {
-        const json add_binding_params = {
-            { "name",               ffi_constants::binding_name },
-            { "executionContextId", context_id                  }
-        };
-        m_client->send_host("Runtime.addBinding", add_binding_params, session_id).get();
-    } catch (const cdp_cancelled&) {
-        return;
-    } catch (const std::exception& e) {
-        LOG_ERROR("ffi_binder: failed to install binding: {}", e.what());
+    std::vector<const char*> bindings;
+    switch (ffi_access::classify(context)) {
+        case ffi_access::caller::none:
+            return;
+        case ffi_access::caller::web:
+            bindings = { ffi_constants::binding_name, ffi_constants::plugin_console_binding_name };
+            break;
+        case ffi_access::caller::client:
+            bindings = { ffi_constants::binding_name, ffi_constants::extension_binding_name, ffi_constants::cdp_proxy_binding_name, ffi_constants::sdk_ready_binding_name,
+                         ffi_constants::plugin_console_binding_name };
+            break;
     }
 
-    try {
-        const json add_extension_binding_params = {
-            { "name",               ffi_constants::extension_binding_name },
-            { "executionContextId", context_id                            }
-        };
-        m_client->send_host("Runtime.addBinding", add_extension_binding_params, session_id).get();
-    } catch (const cdp_cancelled&) {
-        return;
-    } catch (const std::exception& e) {
-        LOG_ERROR("ffi_binder: failed to install binding: {}", e.what());
-    }
-
-    try {
-        const json add_cdp_proxy_params = {
-            { "name",               ffi_constants::cdp_proxy_binding_name },
-            { "executionContextId", context_id                            }
-        };
-        m_client->send_host("Runtime.addBinding", add_cdp_proxy_params, session_id).get();
-    } catch (const cdp_cancelled&) {
-        return;
-    } catch (const std::exception& e) {
-        LOG_ERROR("ffi_binder: failed to install binding: {}", e.what());
-    }
-
-    try {
-        const json add_sdk_ready_params = {
-            { "name",               ffi_constants::sdk_ready_binding_name },
-            { "executionContextId", context_id                            }
-        };
-        m_client->send_host("Runtime.addBinding", add_sdk_ready_params, session_id).get();
-    } catch (const cdp_cancelled&) {
-        return;
-    } catch (const std::exception& e) {
-        LOG_ERROR("ffi_binder: failed to install binding: {}", e.what());
-    }
-
-    try {
-        const json add_console_params = {
-            { "name",               ffi_constants::plugin_console_binding_name },
-            { "executionContextId", context_id                                  }
-        };
-        m_client->send_host("Runtime.addBinding", add_console_params, session_id).get();
-    } catch (const cdp_cancelled&) {
-        return;
-    } catch (const std::exception& e) {
-        LOG_ERROR("ffi_binder: failed to install binding: {}", e.what());
+    for (const char* name : bindings) {
+        try {
+            const json add_binding_params = {
+                { "name",               name          },
+                { "executionContextId", context["id"] }
+            };
+            m_client->send_host("Runtime.addBinding", add_binding_params, session_id).get();
+        } catch (const cdp_cancelled&) {
+            return;
+        } catch (const std::exception& e) {
+            LOG_ERROR("ffi_binder: failed to install binding {}: {}", name, e.what());
+        }
     }
 }
 

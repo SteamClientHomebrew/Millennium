@@ -41,6 +41,9 @@
 #include "millennium/encoding.h"
 #include "millennium/star_parser.h"
 #include "millennium/zip.h"
+#include "millennium/target_url.h"
+#include "millennium/url_parser.h"
+#include "millennium/vfs_access.h"
 
 namespace
 {
@@ -102,6 +105,12 @@ nlohmann::json head::plugin_installer::install_plugin(const std::string& downloa
 {
     try {
         logger.log("Requesting to install plugin -> " + downloadUrl);
+
+        const target_url source(downloadUrl);
+        if (!source.is_valid() || source.scheme() != "https" || source.host() != "steambrew.app") {
+            throw std::runtime_error("Plugins can only be installed from steambrew.app");
+        }
+
         m_updater->dispatch_progress("##strStartingPluginInstaller", 0, false);
 
         const auto downloadPath = get_plugins_path();
@@ -125,7 +134,13 @@ nlohmann::json head::plugin_installer::install_plugin(const std::string& downloa
                 throw std::runtime_error("Downloaded file is not a valid plugin archive");
             }
 
-            std::filesystem::path starPath = downloadPath / (plugin->plugin_json.value("name", std::string{}) + ".star");
+            const std::string pluginName = plugin->plugin_json.value("name", std::string{});
+            if (!vfs_access::is_single_name(pluginName)) {
+                std::filesystem::remove(downloadedFile);
+                throw std::runtime_error("The plugin has an invalid name");
+            }
+
+            std::filesystem::path starPath = downloadPath / (pluginName + ".star");
             std::filesystem::rename(downloadedFile, starPath);
 
             m_updater->dispatch_progress("##strDone", 100, true);
@@ -232,7 +247,7 @@ std::vector<nlohmann::json> head::plugin_installer::get_star_plugin_data()
 bool head::plugin_installer::update_star_plugin(const std::string& id, const std::string& name, [[maybe_unused]] const std::string& commit, const std::filesystem::path& starPath)
 {
     try {
-        std::string url = "https://steambrew.app/api/v1/plugins/download?id=" + id + "&n=" + name + ".star";
+        std::string url = "https://steambrew.app/api/v1/plugins/download?id=" + utils::url::encode_query_value(id) + "&n=" + utils::url::encode_query_value(name) + ".star";
         logger.log("Starting star plugin update for '{}'. Download URL: {}", name, url);
 
         std::filesystem::path tempFile = get_plugins_path() / ("__tmp_" + GenerateUUID() + ".star");
@@ -268,6 +283,11 @@ bool head::plugin_installer::update_star_plugin(const std::string& id, const std
 
 bool head::plugin_installer::update_plugin(const std::string& id, const std::string& name, const std::string& commit)
 {
+    if (!vfs_access::is_single_name(name)) {
+        LOG_ERROR("Cannot update plugin '{}': invalid folder name", name);
+        return false;
+    }
+
     std::filesystem::path starPath = get_plugins_path() / (name + ".star");
     if (std::filesystem::exists(starPath)) {
         return update_star_plugin(id, name, commit, starPath);
@@ -275,7 +295,7 @@ bool head::plugin_installer::update_plugin(const std::string& id, const std::str
 
     std::filesystem::path tempDir;
     try {
-        std::string url = "https://steambrew.app/api/v1/plugins/download?id=" + id + "&n=" + name + ".zip";
+        std::string url = "https://steambrew.app/api/v1/plugins/download?id=" + utils::url::encode_query_value(id) + "&n=" + utils::url::encode_query_value(name) + ".zip";
         logger.log("Starting plugin update for '{}'. Download URL: {}", name, url);
 
         tempDir = get_plugins_path() / ("__tmp_" + GenerateUUID());
@@ -296,12 +316,13 @@ bool head::plugin_installer::update_plugin(const std::string& id, const std::str
         });
         logger.log("Download complete. Extracting plugin '{}' into '{}'", name, tempDir.string());
 
-        Util::ExtractZipArchive(tempZipPath.string(), tempDir.string(), [&](int current, int total, const char*)
+        const bool extracted = Util::ExtractZipArchive(tempZipPath.string(), tempDir.string(), [&](int current, int total, const char*)
         {
             double percent = (double(current) / total) * 100.0;
             m_updater->dispatch_progress("##strExtractingPluginArchive", 50.0 + (40.0 * (percent / 100.0)), false);
         });
 
+        if (!extracted) throw std::runtime_error("Failed to extract plugin archive");
         logger.log("Extraction complete.");
 
         std::filesystem::path extractedFolder;

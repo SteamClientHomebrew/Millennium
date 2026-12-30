@@ -30,6 +30,8 @@
 
 #pragma once
 #include "filesystem"
+#include <cstdint>
+#include <mutex>
 #include <set>
 
 #include "head/webkit.h"
@@ -54,7 +56,7 @@ class theme_config_store
     ordered_json get_active_theme();
 
     void setup_theme_hooks();
-    void start_webkit_hook(const json& theme, const std::string& name);
+    std::vector<network_hook_ctl::hook_t> get_webkit_hooks(const json& theme, const std::string& name);
 
     void setup_colors();
     json get_colors();
@@ -74,9 +76,15 @@ class theme_config_store
 
     config_manager::listener config_listener_;
     std::filesystem::path themes_path;
+
+    /** guards the fields below. CONFIG calls the config listener with its own lock held, so never call CONFIG while holding this */
+    std::mutex m_state_mutex;
     std::string active_theme_name;
     json theme_data;
     std::map<std::string, json> colors;
+    uint64_t m_last_rebuild = 0;
+    uint64_t m_applied_rebuild = 0;
+
     std::shared_ptr<plugin_manager> m_plugin_manager;
     std::shared_ptr<theme_webkit_mgr> m_theme_webkit_mgr;
 };

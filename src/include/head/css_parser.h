@@ -30,6 +30,7 @@
 
 #pragma once
 #include "millennium/types.h"
+#include <filesystem>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -56,7 +57,7 @@ std::string expand_shorthand_hex(const std::string& shortHex);
 color_type parse_color(const std::string& color);
 color_type try_raw_parse(const std::string& color);
 
-nlohmann::json parse_root_colors(const std::string& filePath);
+nlohmann::json parse_root_colors(const std::filesystem::path& filePath);
 
 std::string extract_root_block(const std::string& fileContent);
 void parse_properties(const std::string& block, std::map<std::string, std::string>& properties, std::map<std::string, std::pair<std::string, std::string>>& propertyMap);

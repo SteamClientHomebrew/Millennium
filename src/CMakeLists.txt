@@ -61,6 +61,8 @@ set(SOURCE_FILES
     engine/plugin_webkit_world_mgr.cc
     engine/target_url.cc
     engine/thread_pool.cc
+    engine/vfs_access.cc
+    engine/ffi_access.cc
     util/cmdline_parser.cc
     util/file_watcher.cc
     util/semver.cc
@@ -211,9 +213,6 @@ elseif(UNIX)
     add_library(Millennium SHARED "${SOURCE_FILES}")
 
     add_compile_definitions(MILLENNIUM_SHARED)
-    if(APPLE)
-        target_compile_definitions(Millennium PRIVATE MILLENNIUM_MENU_ICON_PATH="${MILLENNIUM_BASE}/src/bootstrap/macos/AppIcon.icns")
-    endif()
     if(DISTRO_NIX)
         target_compile_definitions(Millennium PRIVATE DISTRO_NIX)
     endif()

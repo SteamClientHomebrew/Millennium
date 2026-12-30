@@ -256,7 +256,7 @@
 	"themeInstallerDescription": "Cài đặt giao diện của người dùng bằng ID. Có thể tìm ID sau khi chọn giao diện tại",
 	"quickCssEditorTitle": "Trình chỉnh sửa CSS nhanh",
 	"updateCompletePendingRestart": "Đang chờ khởi động lại",
-	"millenniumUpdateMacOS": "Chưa hỗ trợ cập nhật Millennium tự động trên macOS.\n\nBiên dịch lại nhánh hiện tại, cài đặt lại bằng `./scripts/install_macos.sh --repair`, rồi khởi động lại Steam để hoàn tất cập nhật lên {0}.",
+	"millenniumUpdateMacOS": "Chưa hỗ trợ cập nhật Millennium tự động trên macOS.\n\nBiên dịch lại nhánh hiện tại, cài đặt lại bằng `millennium setup`, rồi khởi động lại Steam để hoàn tất cập nhật lên {0}.",
 	"millenniumUpdateLinux": "Để cập nhật Millennium lên {0}, chạy lệnh sau trong terminal:\n\n`{1}`",
 	"legacyPluginModalTitle": "Cảnh báo về khả năng tương thích của tiện ích",
 	"legacyPluginModalBody": "Lưu ý! Các tiện ích sau được biên dịch cho phiên bản Millennium cũ và không còn hoạt động. Tin vui là có thể đã có bản cập nhật!",

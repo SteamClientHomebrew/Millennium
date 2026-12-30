@@ -45,6 +45,31 @@
 
 namespace platform
 {
+std::filesystem::path path_from_utf8(const std::string& text)
+{
+#ifdef _WIN32
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring wide(static_cast<size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), wide.data(), length);
+    return wide;
+#else
+    return text;
+#endif
+}
+
+std::string path_to_utf8(const std::filesystem::path& path)
+{
+#ifdef _WIN32
+    const std::wstring wide = path.generic_wstring();
+    const int length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
+    std::string text(static_cast<size_t>(length), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), text.data(), length, nullptr, nullptr);
+    return text;
+#else
+    return path.generic_string();
+#endif
+}
+
 std::filesystem::path get_steam_path()
 {
     /** cache the result since the Steam path is not going to be changing during runtime */
@@ -161,11 +186,11 @@ std::string read_file(const std::string& filename)
     return content;
 }
 
-std::vector<char> read_file_bytes(const std::string& filePath)
+std::vector<char> read_file_bytes(const std::filesystem::path& filePath)
 {
     std::ifstream file(filePath, std::ios::binary | std::ios::ate);
     if (!file) {
-        throw std::runtime_error("Failed to open file: " + filePath);
+        throw std::runtime_error("Failed to open file: " + path_to_utf8(filePath));
     }
 
     std::streamsize fileSize = file.tellg();
@@ -173,7 +198,7 @@ std::vector<char> read_file_bytes(const std::string& filePath)
 
     std::vector<char> buffer(fileSize);
     if (!file.read(buffer.data(), fileSize)) {
-        throw std::runtime_error("Failed to read file: " + filePath);
+        throw std::runtime_error("Failed to read file: " + path_to_utf8(filePath));
     }
 
     return buffer;

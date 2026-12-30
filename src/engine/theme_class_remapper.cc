@@ -266,7 +266,7 @@ std::string theme_class_remapper::expand_name(const std::string& token) const
     if (named == m_table.names.end() || std::find(k_unexpanded_names.begin(), k_unexpanded_names.end(), token) != k_unexpanded_names.end()) return {};
 
     std::vector<std::string> members;
-    if (m_live.contains(token)) members.push_back("." + token);
+    members.push_back("." + token);
     for (const auto& beta_class : named->second) {
         if (is_valid_identifier(beta_class)) members.push_back("." + beta_class);
     }
@@ -371,6 +371,15 @@ std::string theme_class_remapper::rewrite_selector(std::string_view selector, st
                 out.append(token);
                 counters.unmapped++;
             } else if (const std::string expanded = expand_name(token); !expanded.empty()) {
+                const bool expanded_is_list = expanded.starts_with(":is(");
+                const std::string_view members = expanded_is_list ? std::string_view(expanded).substr(4, expanded.size() - 5) : std::string_view();
+                const bool already_expanded = expanded_is_list && out.ends_with(":is(") && selector.substr(i).starts_with(members) &&
+                                              selector.substr(i + members.size()).starts_with(')');
+                if (already_expanded) {
+                    out.append(members);
+                    i += members.size();
+                    continue;
+                }
                 out.append(expanded);
                 counters.expanded++;
             } else {
@@ -385,6 +394,54 @@ std::string theme_class_remapper::rewrite_selector(std::string_view selector, st
         i++;
     }
     return out;
+}
+
+namespace
+{
+bool is_identifier_char(char c)
+{
+    return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '$';
+}
+
+bool regex_allowed_after(std::string_view emitted)
+{
+    size_t end = emitted.size();
+    while (end > 0 && std::isspace(static_cast<unsigned char>(emitted[end - 1]))) end--;
+    if (end == 0) return true;
+
+    const char last = emitted[end - 1];
+    if (is_identifier_char(last)) {
+        size_t begin = end;
+        while (begin > 0 && is_identifier_char(emitted[begin - 1])) begin--;
+        if (begin > 0 && emitted[begin - 1] == '.') return false;
+        static constexpr std::string_view keywords[] = { "return", "typeof", "instanceof", "in",    "of",    "new",   "delete",
+                                                         "void",   "throw",  "case",       "do",    "else",  "yield", "await" };
+        const std::string_view word = emitted.substr(begin, end - begin);
+        return std::find(std::begin(keywords), std::end(keywords), word) != std::end(keywords);
+    }
+    return std::string_view("(,=:[!&|?{};+-*%<>~^").find(last) != std::string_view::npos;
+}
+
+size_t regex_literal_end(std::string_view script, size_t start)
+{
+    bool in_class = false;
+    for (size_t i = start + 1; i < script.size(); i++) {
+        const char c = script[i];
+        if (c == '\\') {
+            i++;
+            continue;
+        }
+        if (c == '\n' || c == '\r') return std::string_view::npos;
+        if (in_class) {
+            if (c == ']') in_class = false;
+        } else if (c == '[') {
+            in_class = true;
+        } else if (c == '/') {
+            return i + 1;
+        }
+    }
+    return std::string_view::npos;
+}
 }
 
 std::string theme_class_remapper::rewrite_script(std::string_view script, stats* out_stats, bool expand_names) const
@@ -486,6 +543,13 @@ std::string theme_class_remapper::rewrite_script(std::string_view script, stats*
                 out.append(script.substr(i, stop - i));
                 i = stop;
                 continue;
+            }
+            if (c == '/' && regex_allowed_after(out)) {
+                if (const size_t stop = regex_literal_end(script, i); stop != std::string_view::npos) {
+                    out.append(script.substr(i, stop - i));
+                    i = stop;
+                    continue;
+                }
             }
         }
 
