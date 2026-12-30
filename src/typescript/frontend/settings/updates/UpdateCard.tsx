@@ -162,7 +162,7 @@ export class UpdateCard extends Component<UpdateCardProps, UpdateCardState> {
 					</div>
 					<div>
 						<b>{locale.updatePanelReleasePatchNotes}</b>&nbsp;
-						<Markdown options={{ overrides: { a: { component: this.makeAnchorExternalLink } } }}>{update?.message.replace(/#[\s\S]*?\n\n\n/, '')}</Markdown>
+						<Markdown options={{ disableParsingRawHTML: true, overrides: { a: { component: this.makeAnchorExternalLink } } }}>{update?.message.replace(/#[\s\S]*?\n\n\n/, '')}</Markdown>
 					</div>
 				</div>
 			</div>
