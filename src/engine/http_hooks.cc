@@ -429,7 +429,7 @@ network_hook_ctl::processed_hooks network_hook_ctl::apply_user_webkit_hooks(cons
     bool safe_for_js = target.is_safe_for_js();
 
     for (const auto& hook : hookList) {
-        if (!std::regex_match(target.raw_url(), hook.hook.url_pattern)) continue;
+        if (!target.matches(hook.hook.url_pattern)) continue;
         
         if (hook.hook.type == TagTypes::JAVASCRIPT && !safe_for_js) {
             continue;

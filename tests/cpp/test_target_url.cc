@@ -99,6 +99,31 @@ TEST_CASE("WebKit Target URL Validation", "[webkit]")
         REQUIRE_FALSE(invalid_hook.allows_webkit_injection(active_hooks));
     }
 
+    SECTION("Pattern matching is limited by URL length") {
+        const std::regex catch_all(".*");
+        const auto url_of_length = [](const std::string& prefix, size_t length) { return prefix + std::string(length - prefix.size(), 'a'); };
+        const std::string website = "https://www.example.com/#";
+        const std::string store = "https://store.steampowered.com/#";
+
+        std::vector<network_hook_ctl::hook_item> hooks(1);
+        hooks[0].hook.url_pattern = catch_all;
+
+        const target_url at_limit(url_of_length(website, target_url::k_max_matched_length));
+        REQUIRE(at_limit.matches(catch_all));
+        REQUIRE(at_limit.allows_webkit_injection(hooks));
+
+        for (const size_t length : { target_url::k_max_matched_length + 1, size_t{ 200000 } }) {
+            const target_url too_long(url_of_length(website, length));
+            REQUIRE_FALSE(too_long.matches(catch_all));
+            REQUIRE_FALSE(too_long.allows_webkit_injection(hooks));
+
+            const target_url long_steam_page(url_of_length(store, length));
+            REQUIRE_FALSE(long_steam_page.matches(catch_all));
+            REQUIRE(long_steam_page.is_steam_owned());
+            REQUIRE(long_steam_page.allows_webkit_injection(hooks));
+        }
+    }
+
     SECTION("Steam ownership vs injection") {
         target_url loopback("https://steamloopback.host/index.html");
         std::vector<network_hook_ctl::hook_item> empty_hooks;
