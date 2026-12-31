@@ -36,7 +36,7 @@ export interface Downloads {
 	 * @param callback The callback function to be called.
 	 * @returns an object that can be used to unregister the callback.
 	 */
-	RegisterForDownloadItems(callback: (isDownloading: boolean, downloadItems: DownloadItem[]) => void): Unregisterable;
+	RegisterForDownloadItems(callback: (isDownloading: boolean, downloadItemGroups: DownloadItemGroup[]) => void): Unregisterable;
 
 	/**
 	 * Registers a callback function to be called when download overview changes.
@@ -82,6 +82,11 @@ export interface Downloads {
 	 * @param suspend Whether to suspend or resume local transfers.
 	 */
 	SuspendLanPeerContent(suspend: boolean): void;
+}
+
+export interface DownloadItemGroup {
+	remote_client_id: string;
+	item_data: DownloadItem[]
 }
 
 export interface DownloadItem {
