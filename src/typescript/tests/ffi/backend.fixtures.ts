@@ -234,6 +234,7 @@ export const fixtures: BackendFixtures<typeof backend> = {
                     general: {
                         injectJavascript: true,
                         injectCSS: true,
+                        watchThemeCSS: false,
                         checkForMillenniumUpdates: true,
                         checkForPluginAndThemeUpdates: true,
                         onMillenniumUpdate: OnMillenniumUpdate.NOTIFY,

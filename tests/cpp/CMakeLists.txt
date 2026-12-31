@@ -49,6 +49,8 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   find_package(Threads REQUIRED)
+  target_sources(millennium_cpp_tests PRIVATE test_theme_css_watcher.cc ${CMAKE_SOURCE_DIR}/src/util/theme_css_watcher.cc)
+  target_link_libraries(millennium_cpp_tests PRIVATE Threads::Threads)
   add_executable(millennium_loopback_test
     test_loopback_ipc.cc
     ${CMAKE_SOURCE_DIR}/src/instrumentation/internal/loopback_ipc.cc

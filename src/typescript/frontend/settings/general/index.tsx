@@ -182,6 +182,11 @@ export const GeneralViewModal: React.FC = () => {
 				<Field label={locale.themePanelInjectCSS}>
 					<Toggle value={config.general.injectCSS} onChange={(e) => handleChange('injectCSS', e)} />
 				</Field>
+				{pluginSelf.platformType === OSType.Linux && config.general.injectCSS && (
+					<Field label={locale.themePanelWatchCSS} description={locale.themePanelWatchCSSDescription}>
+						<Toggle value={config.general.watchThemeCSS} onChange={(e) => handleChange('watchThemeCSS', e)} />
+					</Field>
+				)}
 
 				<RenderAccentColorPicker />
 			</DialogControlsSection>

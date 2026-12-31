@@ -36,6 +36,9 @@
 
 #include "head/webkit.h"
 #include "millennium/config.h"
+#ifdef __linux__
+#include "millennium/theme_css_watcher.h"
+#endif
 
 namespace head
 {
@@ -56,6 +59,10 @@ class theme_config_store
     ordered_json get_active_theme();
 
     void setup_theme_hooks();
+#ifdef __linux__
+    void set_css_reload_callback(std::function<void()> callback);
+    void refresh_css_watch_setting();
+#endif
     std::vector<network_hook_ctl::hook_t> get_webkit_hooks(const json& theme, const std::string& name);
 
     void setup_colors();
@@ -84,6 +91,13 @@ class theme_config_store
     std::map<std::string, json> colors;
     uint64_t m_last_rebuild = 0;
     uint64_t m_applied_rebuild = 0;
+#ifdef __linux__
+    void restart_css_watcher_locked();
+    bool m_watch_css = false;
+    std::function<void()> m_reload_css;
+    platform::theme_css_watcher::paths m_css_paths;
+    std::unique_ptr<platform::theme_css_watcher> m_css_watcher;
+#endif
 
     std::shared_ptr<plugin_manager> m_plugin_manager;
     std::shared_ptr<theme_webkit_mgr> m_theme_webkit_mgr;

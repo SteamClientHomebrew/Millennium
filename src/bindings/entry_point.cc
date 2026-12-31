@@ -76,6 +76,9 @@ int head::millennium_backend::get_operating_system()
 
 head::millennium_backend::~millennium_backend()
 {
+#ifdef __linux__
+    if (m_theme_config) m_theme_config->set_css_reload_callback({});
+#endif
     m_quickcss_watcher.reset();
     logger.log("Successfully shut down millennium_backend...");
 }
@@ -348,7 +351,13 @@ builtin_payload head::millennium_backend::Core_SetBackendConfig(const builtin_pa
         /* pw == "" means user explicitly cleared the field */
     }
 
-    return CONFIG.set_all(incoming, args.value("skipPropagation", false));
+    const bool skip = args.value("skipPropagation", false);
+    auto result = CONFIG.set_all(incoming, skip);
+#ifdef __linux__
+    // General settings edits skip the full theme rebuild.
+    if (skip) m_theme_config->refresh_css_watch_setting();
+#endif
+    return result;
 }
 
 /** Theme and Plugin update API */
@@ -812,6 +821,20 @@ builtin_payload head::millennium_backend::ipc_message_hdlr(const std::string& fu
 void head::millennium_backend::set_ipc_main(std::shared_ptr<ipc_main> ipc_main)
 {
     m_ipc_main = std::move(ipc_main);
+
+#ifdef __linux__
+    // Rebind on webhelper reconnect. Never wait for a renderer reply while
+    // stopping a watcher from a config change or during shutdown.
+    const auto expression = m_ipc_main->compile_javascript_expression("core", "OnThemeCssChanged", {});
+    m_theme_config->set_css_reload_callback([client = std::weak_ptr(m_ipc_main->get_cdp_client()), expression]()
+    {
+        try {
+            if (auto cdp = client.lock()) cdp->send("Runtime.evaluate", { { "expression", expression } });
+        } catch (const std::exception& e) {
+            LOG_ERROR("Could not request a theme CSS reload: {}", e.what());
+        }
+    });
+#endif
 
     if (m_updater) {
         m_updater->set_ipc_main(m_ipc_main);

@@ -37,6 +37,7 @@
 #include "millennium/environment.h"
 #include "millennium/filesystem.h"
 #include "millennium/logger.h"
+#include "millennium/vfs_access.h"
 
 #include <format>
 #include <regex>
@@ -66,7 +67,47 @@ void head::theme_config_store::on_config_change_hdlr()
 {
     m_theme_webkit_mgr->unregister_plugin_hooks();
     setup_theme_hooks();
+#ifdef __linux__
+    refresh_css_watch_setting();
+#endif
 }
+
+#ifdef __linux__
+void head::theme_config_store::refresh_css_watch_setting()
+{
+    const auto general = CONFIG.get({ "general" });
+    const bool enabled = general.contains("injectCSS") && general["injectCSS"] == true &&
+                         general.contains("watchThemeCSS") && general["watchThemeCSS"] == true;
+    std::function<void()> reload;
+    {
+        std::lock_guard lock(m_state_mutex);
+        if (enabled == m_watch_css) return;
+        m_watch_css = enabled;
+        restart_css_watcher_locked();
+        if (m_css_watcher) reload = m_reload_css;
+    }
+    // Catch up if a palette was generated while watching was switched off.
+    if (reload) reload();
+}
+
+void head::theme_config_store::set_css_reload_callback(std::function<void()> callback)
+{
+    std::lock_guard lock(m_state_mutex);
+    m_reload_css = std::move(callback);
+    restart_css_watcher_locked();
+}
+
+void head::theme_config_store::restart_css_watcher_locked()
+{
+    m_css_watcher.reset();
+    if (!m_watch_css || !m_reload_css || m_css_paths.empty()) return;
+    try {
+        m_css_watcher = std::make_unique<platform::theme_css_watcher>(m_css_paths, m_reload_css);
+    } catch (const std::exception& e) {
+        LOG_ERROR("Failed to watch theme CSS: {}", e.what());
+    }
+}
+#endif
 
 void head::theme_config_store::migrate_old_config()
 {
@@ -217,6 +258,22 @@ void head::theme_config_store::setup_theme_hooks()
     nlohmann::json theme = get_active_theme();
     std::string name = theme.contains("native") ? theme["native"].get<std::string>() : CONFIG.get({ "themes", "activeTheme" }).get<std::string>();
     auto hooks = get_webkit_hooks(theme, name);
+#ifdef __linux__
+    // Use the resolved theme patches, including selected conditions, without
+    // walking arbitrary directories or picking up plugin and Quick CSS files.
+    platform::theme_css_watcher::paths css_paths;
+    if (name != "default" && vfs_access::is_single_name(name)) {
+        constexpr size_t max_watched_files = 512;
+        const auto root = themes_path / platform::path_from_utf8(name);
+        for (const auto& hook : hooks) {
+            if (hook.type != network_hook_ctl::TagTypes::STYLESHEET) continue;
+            const auto path = platform::path_from_utf8(hook.path.substr(0, hook.path.find_first_of("?#")));
+            if (path.is_absolute() || path.extension() != ".css") continue;
+            if (auto css = vfs_access::confine(themes_path / path, { root })) css_paths.insert(*css);
+            if (css_paths.size() >= max_watched_files) break;
+        }
+    }
+#endif
 
     {
         std::lock_guard<std::mutex> lock(m_state_mutex);
@@ -226,6 +283,12 @@ void head::theme_config_store::setup_theme_hooks()
             theme_data = std::move(theme);
             active_theme_name = std::move(name);
             m_theme_webkit_mgr->set_theme_hooks(std::move(hooks));
+#ifdef __linux__
+            if (css_paths != m_css_paths) {
+                m_css_paths = std::move(css_paths);
+                restart_css_watcher_locked();
+            }
+#endif
         }
     }
 

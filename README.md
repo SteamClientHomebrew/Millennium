@@ -28,6 +28,7 @@ Refer to [BUILDING.md](.github/docs/BUILDING.md) for build instructions for your
 ## Features[^3]
 
 * Custom CSS and Themes: Inbuilt css editor with live-edit capability
+  * On Linux, enable **Millennium Settings → General → Themes → Watch active theme CSS** to update styles in open client windows when a CSS file listed in `skin.json` changes. The watcher follows symlinks. Refresh Store and Community pages separately.
 * Plugin support allowing full control over Steam
 * Exceptionally optimized with a very minimal footprint
 * Privacy friendly: blocks Steam analytics & crash reporting out of the box and has no in-built telemetry

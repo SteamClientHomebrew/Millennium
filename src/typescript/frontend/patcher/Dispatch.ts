@@ -1,6 +1,7 @@
 import { pluginSelf } from '@steambrew/sdk';
 import { CommonPatchTypes, ConditionalControlFlow, ConditionalPatch, ConditionalControlFlowType as ModuleType } from '../types';
 import { settingsManager } from '../utils/settings-manager';
+import { addThemeStyleSheet } from './ThemeStyles';
 
 export const DOMModifier = {
 	/**
@@ -21,15 +22,7 @@ export const DOMModifier = {
 	 */
 	AddStyleSheet: async (document: Document, localPath: string) => {
 		if (!(await settingsManager.whenReady()).general.injectCSS) return;
-		if (document.querySelectorAll(`link[href='${localPath}']`).length) return;
-
-		document.head.appendChild(
-			Object.assign(document.createElement('link'), {
-				href: localPath,
-				rel: 'stylesheet',
-				id: 'millennium-injected',
-			}),
-		);
+		addThemeStyleSheet(document, localPath);
 	},
 	/**
 	 * Append a JavaScript module to DOM from loopbackhost or absolute URI
