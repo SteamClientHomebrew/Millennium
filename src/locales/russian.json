@@ -17,6 +17,8 @@
   "themePanelInjectJavascript": "Разрешить внедрение JavaScript",
   "themePanelInjectJavascriptToolTip": "Определяет, могут ли темы внедрять JavaScript в Steam. Отключение JavaScript может нарушить работу интерфейса Steam (требуется перезагрузка)",
   "themePanelInjectCSS": "Разрешить внедрение CSS",
+  "themePanelWatchCSS": "Отслеживать изменения CSS активной темы",
+  "themePanelWatchCSSDescription": "Обновлять оформление открытых окон Steam при изменении CSS-файлов, указанных в теме. Веб-страницы, например магазин, нужно обновлять отдельно.",
   "themePanelInjectCSSToolTip": "Определяет, могут ли темы внедрять таблицы стилей в Steam (требуется перезагрузка)",
   "themePanelCustomAccentColor": "Переопределить акцентный цвет",
   "themePanelCustomAccentColorToolTip": "Заменяет системный акцентный цвет в Steam. Не действует, если тема не использует системный акцентный цвет.",

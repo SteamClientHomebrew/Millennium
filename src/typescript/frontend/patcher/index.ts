@@ -1,10 +1,26 @@
-import { pluginSelf } from '@steambrew/sdk';
+import { Millennium, pluginSelf } from '@steambrew/sdk';
 import { ConditionalControlFlowType as ModuleType, Patch, ThemeItem } from '../types';
 import { DOMModifier, classListMatch, constructThemePath } from './Dispatch';
 import { EvaluateConditions } from './v2/Conditions';
 import { PatchV1, EvaluateStatements } from './v1/Conditions';
 import { PatchRootMenu } from '../utils/root-menu';
 import { SteamLocale } from '../utils/localization-manager';
+import { settingsManager } from '../utils/settings-manager';
+import { reloadThemeStyles } from './ThemeStyles';
+
+function OnThemeCssChanged() {
+	const general = settingsManager.getConfig()?.general;
+	if (!general?.watchThemeCSS || !general.injectCSS || pluginSelf.isDefaultTheme || !pluginSelf.activeTheme?.native) return;
+
+	const documents = new Set<Document>();
+	for (const popup of g_PopupManager?.GetPopups() ?? []) {
+		const document = popup?.window?.document;
+		if (document) documents.add(document);
+	}
+	reloadThemeStyles(documents, constructThemePath(pluginSelf.activeTheme.native, ''));
+}
+
+Millennium.exposeObj({ OnThemeCssChanged });
 
 const EvaluateModule = (module: string, type: ModuleType, document: Document) => {
 	const activeTheme: ThemeItem = pluginSelf.activeTheme;

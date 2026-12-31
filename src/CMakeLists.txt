@@ -123,6 +123,7 @@ elseif(APPLE)
 elseif(UNIX)
     list(APPEND SOURCE_FILES "platform/posix.cc")
     list(APPEND SOURCE_FILES "platform/linux.cc")
+    list(APPEND SOURCE_FILES "util/theme_css_watcher.cc")
     list(APPEND SOURCE_FILES "platform/linux_legacy.cc")
 endif()
 
