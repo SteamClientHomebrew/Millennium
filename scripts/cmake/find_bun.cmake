@@ -1,0 +1,8 @@
+find_program(BUN_EXECUTABLE bun
+    HINTS ENV BUN_INSTALL
+    PATH_SUFFIXES bin
+    REQUIRED
+)
+if(WIN32 AND EXISTS "${BUN_EXECUTABLE}.cmd")
+    set(BUN_EXECUTABLE "${BUN_EXECUTABLE}.cmd")
+endif()

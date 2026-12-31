@@ -1,10 +1,4 @@
-find_program(BUN_EXECUTABLE bun
-  HINTS ENV BUN_INSTALL
-  PATH_SUFFIXES bin
-)
-if(NOT BUN_EXECUTABLE)
-  message(FATAL_ERROR "bun was not found on PATH.")
-endif()
+include("${CMAKE_SOURCE_DIR}/scripts/cmake/find_bun.cmake")
 
 set(_ffi_workspace_root "${CMAKE_SOURCE_DIR}/src/typescript")
 
