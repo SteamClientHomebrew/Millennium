@@ -1,4 +1,4 @@
-find_program(BUN_EXECUTABLE bun REQUIRED)
+include("${MILLENNIUM_BASE}/scripts/cmake/find_bun.cmake")
 set(TS_ROOT    "${MILLENNIUM_BASE}/src/typescript")
 set(TS_STAMPS  "${CMAKE_BINARY_DIR}/ts_stamps")
 set(TS_BUILDER "${MILLENNIUM_BASE}/scripts/cmake/typescript_build.cmake")
