@@ -168,6 +168,9 @@
   "quickCssStatsTitle": "Статистика Quick CSS",
   "quickAccessEmptyLibrary": "Здесь ничего нет",
   "quickAccessEmptyLibraryBody": "Ваша библиотека пуста — управлять пока нечем.",
+  "hookMissingTitle": "Millennium загрузился не полностью",
+  "hookMissingBody": "Часть Millennium, которая работает внутри веб-помощника Steam, не активна, поэтому настройки и боковая панель Millennium не отображаются, а плагины могут не работать. Полностью закройте Steam и запустите его снова.",
+  "hookMissingBodyWindows": "Если это сообщение появится снова, запустите установщик Millennium ещё раз и проверьте, не удалил ли антивирус version.dll из Steam\\bin\\cef\\cef.win64.",
   "themeIsNotConfigurable": "Эта тема не поддерживает настройки!",
   "pluginIsNotConfigurable": "Этот плагин не поддерживает настройки!",
   "pluginIsNotEnabled": "Этот плагин отключён!",
@@ -299,5 +302,9 @@
   "dependencyVersionNewerThan": "новее {0}",
   "dependencyVersionOlderThan": "старее {0}",
   "dependencyVersionExact": "версия {0}",
-  "dependencyBrowsePlugins": "Найти плагины на steambrew.app"
+  "dependencyBrowsePlugins": "Найти плагины на steambrew.app",
+  "strSortBy": "Сортировка",
+  "sortOrderDefault": "По умолчанию",
+  "sortOrderName": "По названию",
+  "sortOrderEnabledFirst": "Сначала включённые"
 }
